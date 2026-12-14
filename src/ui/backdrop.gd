@@ -1,0 +1,148 @@
+extends Control
+
+signal picture_changed
+
+const FILE := "user://background.png"
+const MAX_FILE_BYTES := 32 * 1024 * 1024
+const MAX_PIXELS := 24_000_000
+const MAX_HEADER_BYTES := 1024 * 1024
+var picture: ImageTexture
+var picker := FileDialog.new()
+var warning := AcceptDialog.new()
+
+func _ready() -> void:
+	mouse_filter = MOUSE_FILTER_IGNORE
+	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	picker.access = FileDialog.ACCESS_FILESYSTEM
+	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	picker.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp ; 图片"])
+	picker.title = "选择背景"
+	picker.use_native_dialog = true
+	picker.file_selected.connect(import_picture)
+	add_child(picker)
+	add_child(warning)
+	if FileAccess.file_exists(FILE):
+		var image := _load_checked(FILE)
+		if image != null:
+			picture = ImageTexture.create_from_image(image)
+
+func choose() -> void:
+	picker.popup_centered_ratio(0.8)
+
+func import_picture(path: String) -> void:
+	var problem := _image_problem(path)
+	if not problem.is_empty():
+		show_error(problem)
+		return
+	var image := Image.load_from_file(path)
+	if image == null or image.is_empty():
+		show_error("无法读取图片，请选择 PNG、JPEG 或 WebP。")
+		return
+	var ratio := 2560.0 / maxi(image.get_width(), image.get_height())
+	if ratio < 1.0:
+		image.resize(maxi(1, roundi(image.get_width()*ratio)), maxi(1, roundi(image.get_height()*ratio)))
+	var temp := "user://background.tmp.png"
+	_remove_temp(temp)
+	if image.save_png(temp) != OK or DirAccess.rename_absolute(temp, FILE) != OK:
+		_remove_temp(temp)
+		show_error("背景保存失败，请检查存储空间。")
+		return
+	picture = ImageTexture.create_from_image(image)
+	picture_changed.emit()
+	queue_redraw()
+
+func _remove_temp(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
+func _load_checked(path: String) -> Image:
+	if not _image_problem(path).is_empty():
+		return null
+	var image := Image.load_from_file(path)
+	return image if image != null and not image.is_empty() else null
+
+func _image_problem(path: String) -> String:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return "无法读取图片，请选择 PNG、JPEG 或 WebP。"
+	var length := file.get_length()
+	if length <= 0:
+		return "无法读取图片，请选择 PNG、JPEG 或 WebP。"
+	if length > MAX_FILE_BYTES:
+		return "图片文件过大（超过 32 MB）。"
+	var header := file.get_buffer(mini(length, MAX_HEADER_BYTES))
+	var dimensions := _image_dimensions(header)
+	if dimensions.x <= 0 or dimensions.y <= 0:
+		return "无法识别的图片格式，请选择 PNG、JPEG 或 WebP。"
+	if dimensions.x * dimensions.y > MAX_PIXELS:
+		return "图片尺寸过大（超过 2400 万像素）。"
+	return ""
+
+func _image_dimensions(data: PackedByteArray) -> Vector2i:
+	if data.size() >= 24 and data[0] == 0x89 and data[1] == 0x50 \
+			and data[2] == 0x4E and data[3] == 0x47:
+		return Vector2i(_be32(data, 16), _be32(data, 20))
+	if data.size() >= 4 and data[0] == 0xFF and data[1] == 0xD8:
+		var p := 2
+		while p + 4 <= data.size():
+			if data[p] != 0xFF:
+				p += 1
+				continue
+			var marker := data[p + 1]
+			if marker in [0xD8, 0xD9, 0x01] or marker >= 0xD0 and marker <= 0xD7:
+				p += 2
+				continue
+			var length := (data[p + 2] << 8) | data[p + 3]
+			if length < 2 or p + 2 + length > data.size():
+				break
+			if marker in [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, \
+					0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF]:
+				return Vector2i((data[p + 7] << 8) | data[p + 8],
+					(data[p + 5] << 8) | data[p + 6])
+			p += 2 + length
+		return Vector2i.ZERO
+	if data.size() >= 30 and data[0] == 0x52 and data[1] == 0x49 \
+			and data[2] == 0x46 and data[3] == 0x46 \
+			and data[8] == 0x57 and data[9] == 0x45 \
+			and data[10] == 0x42 and data[11] == 0x50:
+		var kind := data.slice(12, 16).get_string_from_ascii()
+		if kind == "VP8X":
+			return Vector2i(_be24(data, 24) + 1, _be24(data, 27) + 1)
+		if kind == "VP8 " and data[23] == 0x9D and data[24] == 0x01 and data[25] == 0x2A:
+			return Vector2i(((data[27] << 8) | data[26]) & 0x3FFF,
+				((data[29] << 8) | data[28]) & 0x3FFF)
+		if kind == "VP8L" and data[20] == 0x2F and data.size() >= 25:
+			var bits := data[21] | (data[22] << 8) | (data[23] << 16) | (data[24] << 24)
+			return Vector2i((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+	return Vector2i.ZERO
+
+func _be32(data: PackedByteArray, offset: int) -> int:
+	return (data[offset] << 24) | (data[offset + 1] << 16) \
+		| (data[offset + 2] << 8) | data[offset + 3]
+
+func _be24(data: PackedByteArray, offset: int) -> int:
+	return (data[offset] << 16) | (data[offset + 1] << 8) | data[offset + 2]
+
+func reset() -> void:
+	if FileAccess.file_exists(FILE) and DirAccess.remove_absolute(FILE) != OK:
+		show_error("无法重置背景。")
+		return
+	picture = null
+	picture_changed.emit()
+	queue_redraw()
+
+func show_error(message: String) -> void:
+	warning.dialog_text = message
+	warning.popup_centered()
+
+func current_texture() -> Texture2D:
+	return picture if picture else preload("res://art/5c125a1.png")
+
+func _draw() -> void:
+	var texture := current_texture()
+	var extent := texture.get_size()
+	extent *= maxf(size.x / extent.x, size.y / extent.y)
+	draw_texture_rect(texture, Rect2((size - extent) / 2, extent), false)
+	var corners := PackedVector2Array([Vector2.ZERO, Vector2(size.x, 0), size, Vector2(0, size.y)])
+	var shade := Color("#0d20359c")
+	draw_polygon(corners, PackedColorArray([Color.TRANSPARENT, Color.TRANSPARENT, shade, shade]))

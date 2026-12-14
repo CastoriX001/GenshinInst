@@ -1,0 +1,51 @@
+{
+  "lyre": {
+    "zh_CN": "使用后，可以进行演奏的蒙德传统乐器。\n做工极为精致的乐器，在善于演奏的人手中，能奏响清澈动人的乐曲。\n蒙德有着诗与歌的传统，所以在此类乐器的研究上也有着悠久的历史。吟游诗人以自己的音乐、诗为傲，而乐器也会以自己的主人及诗歌的传统为豪吧。",
+    "en": "A traditional lyre from Mondstadt, a land of poetry and song. In skilled hands, its finely crafted strings ring clear and sweet. A bard takes pride in their verse, and perhaps a lyre takes just as much pride in its bard."
+  },
+  "old_lyre": {
+    "zh_CN": "使用后，可以进行演奏的蒙德传统乐器。在须弥的森林中，有时似乎能发挥神奇的效果。\n从维摩庄的阿玛兹亚处借来的老旧诗琴。\n蒙德有诗与歌的传统。吟游诗人会将自己乐器称为自己的「挚友」、「伴侣」，因此将乐器作为信物托付给阿玛兹亚无疑是十分亲密、充满信赖的行为。",
+    "en": "An old Mondstadt lyre borrowed from Amadhiah in Vimara Village. It has curious powers in the forests of Sumeru. Bards call their instruments dear friends, so leaving this lyre in his care was a gesture of deep trust."
+  },
+  "jinghua": {
+    "zh_CN": "使用后，可以进行演奏的乐器。\n材质特异，工艺与市面流行之物大为不同。空灵的弦音中似乎蕴含着一股不可捉摸的力量，甚至能勾出乐者心中潜藏的幻想。\n璃月有古诫：镜花迷眼，泥形溺心则陷。如此看，只有意志坚定者才能驾驭此物吧。",
+    "en": "The ethereal sound of this unusual zither can draw hidden dreams to the surface. An old saying in Liyue warns against losing oneself in reflections. Perhaps only a strong will can master these strings."
+  },
+  "ukulele": {
+    "zh_CN": "使用后，可以进行演奏的纳塔传统乐器。\n小巧的四弦琴，形制与演奏手法与吉他相近，品格数量、标准调弦的音高则有所不同。得益于琴弦的材质，音色清澈明亮而不失柔和，常令听众心情舒畅。",
+    "en": "A small four-stringed instrument from Natlan. It plays much like a guitar, with different tuning and fewer frets. Its strings give it a bright, gentle tone."
+  },
+  "horn": {
+    "zh_CN": "使用后可以进行演奏的枫丹乐器，由德沃沙克亲手赠予旅行者。\n据说，因为圆号的音色醇厚而柔和，宛如穿梭在密林之间的轻柔晚风，所以枫丹的作曲家们，常使用圆号来塑造猎人、森林等不羁且生机勃勃的意象。毫无疑问，这样的乐器对「生命」为主题的音乐盛会而言，最为合适。",
+    "en": "Composers often use the horn to evoke hunters and forests. Its lively call makes it a natural choice for a festival celebrating life."
+  },
+  "juju": {
+    "zh_CN": "使用后，可以进行演奏的纳塔传统乐器。\n徒手演奏的打击乐器，有着皮制的鼓面，以绳索调音，音色独特，在熟练的乐手手中，能为乐曲带来丰富的律动。",
+    "en": "A traditional hand drum from Natlan. Ropes tune the hide drumhead, giving skilled players a rich range of rhythms and tones."
+  },
+  "arataki": {
+    "zh_CN": "使用后，可以进行演奏的乐器。\n一斗赠予的小鼓，是在一个异国商人那里买到的，虽然外观看起来普普通通，但据说是古代大阴阳师留下的宝具，有驱灾祈福的妙用。\n普通人若想要据为己有，代价将十分高昂，但如果与此鼓有缘，价格便可以再商量。\n真实惠呀，原价八百万摩拉的贵重物品，最后只要八万摩拉就可以买到，感觉让一斗占了大便宜。",
+    "en": "Itto bought this little drum from a foreign merchant. Said to ward off misfortune, it was once valued at eight million Mora. Itto paid just eighty thousand. What a bargain!"
+  },
+  "echo": {
+    "zh_CN": "丝柯克制作的吉他之一，据说参考了她故乡的乐器。\n吉他响起的时候会带有一种特殊的韵味，古老的旋律似乎在低声诉说着那段无人铭记的历史。",
+    "en": "One of the guitars Skirk modeled after an instrument from her homeland. An ancient melody lingers in its voice, whispering a history no one remembers."
+  },
+  "harmony": {
+    "zh_CN": "使用后可以进行演奏的精妙乐器。\n在旧日文明的智辩家眼中，尘世奏响的音律不过是对普世乐章的粗糙描摹。然而，不朽者之王却从乐者的演奏中捕获了异调的乐想。在他的指示下，调律师将永恒的乐声固定在每一个琴键上，任何人都能通过弹奏它加入到最宏大的合奏中。",
+    "en": "The sages of an ancient civilization heard only a faint echo of the universal symphony in mortal music. Their king heard something new. At his command, tuners bound that music to the keys so anyone could join in."
+  },
+  "rhythm": {
+    "zh_CN": "使用后，可以进行演奏的纳塔风格乐器。\n曲线独特的机关钢琴，外观上有着和传统钢琴类似的黑白键，但其发出的声音却更有反常规的特色。在一些热闹的场合中，乐手们常常用它演奏律动十足的乐曲，使之成为派对气氛的助燃剂。",
+    "en": "A mechanical piano from Natlan. Its familiar black and white keys produce a surprising sound that livens up any party."
+  },
+  "vocal": {
+    "zh_CN": "身为科洛列夫茨基剧团首席女高音，沃雅妮莎在演奏乐器时，将改为亲自献唱。",
+    "en": "As Prima Donna of the Korolevskiy Troupe, Vodyanitsa sings the melody herself whenever you play an instrument."
+  },
+  "example": {
+    "score": "A-\n[FV]--- [NA]--- G-H- | [JX]--- [BS]-QJ H-G- |\n[HV]--- [NA]--- G-F- | [GX]--- [SBM]--- ---- |\n[FV]--- [NA]--- F-G- | [DX]--- [SBM]--- --A- |\n[SV]--- H--- ---- | ---- ---- --A- |\n\n[FV]--- [NA]--- G-H- | [JX]--- [BS]-QJ H-G- |\n[HV]--- [NA]-G- G-F- | [GX]--- [SBM]--- S-D- |\n[FV]--- [NA]--- F-G- | [DX]--- [SBM]--- --A- |\nS--- ---- ---- | ---- ---- H-J- |\n\n[QV]-B- N-A- Q-W- | [JB]-N- [HM]-S- G--- |\nV-B- [HN]-A- E--- | [JB]-[QN]J [HM]-S- G--- |\n[HV]-B- N-A- G-F- | [GB]-N- [SM]--- --A- |\n[SV]-B- [HN]-A- ---- | V-B- N-A- H-J- |\n\n[QV]-B- N-A- QEW- | [JB]-N- [HM]-S- G--- |\nV-B- [HN]-A- T--- | [JB]-[QN]J [HM]-S- G--- |\n[HV]-B- N-[GA]- G-F- | [GB]-N- [DM]--- --S- |\nD--- ---- ---- | ---- ---- ---- |",
+    "zh_CN": "原神 Main Theme   ·   风物之诗琴   ·   每拍四格",
+    "en": "Genshin Impact Main Theme   ·   Windsong Lyre   ·   4 steps per beat"
+  }
+}

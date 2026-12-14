@@ -1,0 +1,33 @@
+# Moonlit Current
+@grid 12
+@gate 200
+@bpm 124
+[ZD]-----[ZCBG]----- | [BQ]-----[ZCBW]----- | [ZE]-----[ZCBW]----- | [BQ]-----[ZCBG]-----
+[BDG]-----[BMSF]----- | [XMS]-----[BMS]----- | [BMS]-----[BMSF]----- | [XDG]-----[BMSJ]-----
+[NQ]-----[NADJ]----- | [CH]--J--[NAD]--F-- | [NA]-----[NAD]----- | [CH]--J--[NADJ]--Q--
+[VR]-----[VNAQ]----- | [ZH]-----[VNAG]----- | [VF]-----[VNAG]----- | [ZH]-----[VNAQ]-----
+@bpm 138
+[ZAD]-----[ZCBG]-D--- | [BHQ]---G-[ZCBW]----- | [ZQE]-----[ZCBW]-G--- | [BHQ]---D-[ZCBG]-----
+[CDE]-----[CBMW]-G--- | [MJ]---J-[CBMG]----- | [CJE]-----[CBMW]-J--- | [ME]---G-[CBMT]-----
+[VFY]-----[VNAT]-H--- | [ZR]--TQ-[VNAQ]--W-- | [VHR]-----[VNAQ]-Q--- | [ZR]--TH-[VNAT]--Y--
+[BDG]-----[BMS]-J--- | [XBM]---W-[BNMS]----- | [CBT]-----[BNMS]-W--- | [XBM]---J-[BMS]-----
+@bpm 148
+[NHQ]-----[NADE]-Q--- | [CY]---E-[NADU]----- | [NYQ]-----[NADU]-E--- | [CY]---Q-[NADE]-----
+[VFR]-----[VNAE]-H--- | [ZQ]---Q-[VNAY]----- | [VRQ]-----[VNAE]-Q--- | [ZR]---H-[VNAY]-----
+[ZAQE]-----[ZCBW]-D--- | [BYQ]--WG-[ZCBT]--Y-- | [ZQE]-----[ZCBT]-G--- | [BYQ]--WD-[ZCBW]--E--
+[BGT]-----[BMSW]-J--- | [XJ]---W-[BMSH]----- | [BGT]-----[BMSH]-W--- | [XJ]---J-[BMSW]-----
+@bpm 132
+[XSF]-----[XVNH]-F--- | [NW]---H-[XVNE]----- | [XWR]-----[XVNE]-H--- | [NW]---F-[XVNH]-----
+[CDQE]-----[CBMW]-G--- | [MGJ]---J-[CBMG]----- | [CGJE]-----[CBMW]-J--- | [MQE]---G-[CBMT]-----
+[VFY]-----[VNAT]-H--- | [ZR]--TQ-[VNAQ]--W-- | [VHR]-----[VNAQ]-Q--- | [ZR]--TH-[VNAT]--Y--
+[BG]-----[BMS]-J--- | [XM]---W-[BNMS]----- | [BT]-----[BNMS]-W--- | [XM]---J-[BMS]-----
+@bpm 144
+[NAH]-----[NAD]-Q--- | [CFH]---E-[NADJ]----- | [NHQY]-----[NADJ]-E--- | [CFH]---Q-[NAD]-----
+[BG]-----[BMSF]-J--- | [XS]---W-[BMS]----- | [BST]-----[BMSF]-W--- | [XG]---J-[BMSJ]-----
+[VFY]-----[VNAT]-H--- | [ZR]--TQ-[VNAQ]--W-- | [VHR]-----[VNAQ]-Q--- | [ZR]--TH-[VNAT]--Y--
+[CDQE]-----[CBMJ]-G--- | [MDG]---J-[CBMF]----- | [CADE]-----[CBMF]-J--- | [MDG]---G-[CBMJ]-----
+@bpm 108
+[XSF]-----[XVNH]-F--- | [NW]---H-[XVNE]----- | [XWR]-----[XVNE]-H--- | [NW]---F-[XVNH]-----
+[BG]-----[BMSF]-J--- | [XS]---W-[BMS]----- | [BST]-----[BMSF]-W--- | [XG]---J-[BMSJ]-----
+[ZAQE]-----[ZCBW]-D--- | [BHQ]--WG-[ZCBG]--H-- | [ZADQ]-----[ZCBG]-G--- | [BHQ]--WD-[ZCBW]--E--
+[ZADGQ]----------- | ------------ | ------------ | ------------

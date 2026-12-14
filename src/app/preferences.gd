@@ -1,0 +1,125 @@
+extends RefCounted
+
+const PATH := "user://performance.cfg"
+const DEFAULT_KEYS := "QWERTYUASDFGHJZXCVBNM"
+const PITCH_DEFAULTS := "[-0=]"
+const OPTIONS := {
+	"diameter": ["琴键大小", 38, 76, 55],
+	"horizontal": ["横向间距", 60, 130, 84],
+	"vertical": ["纵向间距", 57, 96, 67],
+	"x": ["左右偏移", -150, 150, 0],
+	"y": ["上下偏移", -75, 75, 0],
+}
+const SPECIAL_KEYS := {
+	KEY_SPACE: "空格", KEY_ENTER: "回车", KEY_TAB: "Tab", KEY_BACKSPACE: "退格",
+	KEY_LEFT: "左", KEY_UP: "上", KEY_RIGHT: "右", KEY_DOWN: "下",
+	KEY_INSERT: "Ins", KEY_DELETE: "Del", KEY_HOME: "Home", KEY_END: "End",
+	KEY_PAGEUP: "PgUp", KEY_PAGEDOWN: "PgDn",
+	KEY_KP_ENTER: "N回", KEY_KP_ADD: "N+", KEY_KP_SUBTRACT: "N-",
+	KEY_KP_MULTIPLY: "N*", KEY_KP_DIVIDE: "N/", KEY_KP_PERIOD: "N.",
+	KEY_SHIFT: "Shift", KEY_CTRL: "Ctrl", KEY_ALT: "Alt", KEY_META: "Cmd",
+}
+var keys := letter_codes(DEFAULT_KEYS + PITCH_DEFAULTS)
+var values := {}
+var config := ConfigFile.new()
+
+func _init() -> void:
+	_migrate_legacy_user_data()
+	if config.load(PATH) != OK:
+		config.clear()
+	if config.has_section_key("player", "uid"):
+		config.erase_section_key("player", "uid")
+	for name in OPTIONS:
+		var limits: Array = OPTIONS[name]
+		values[name] = number(name, limits[1], limits[2], limits[3])
+	var saved = config.get_value("player", "keys", DEFAULT_KEYS)
+	if saved is String:
+		saved = letter_codes(saved)
+	if saved is PackedInt32Array and saved.size() in [21, keys.size()]:
+		for code in saved:
+			if not valid_key(code) or saved.count(code) != 1:
+				return
+		# Preserve old note bindings even if they already use a pitch shortcut.
+		if saved.size() == 21:
+			var pitch_codes := letter_codes(PITCH_DEFAULTS)
+			var used := {}
+			for code in saved:
+				used[code] = true
+			var available := letter_codes(PITCH_DEFAULTS + "123456789")
+			for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+				available.append(letter.unicode_at(0))
+			for code in pitch_codes:
+				var target := code
+				if used.has(target):
+					target = -1
+					for fallback in available:
+						if not used.has(fallback) and fallback not in pitch_codes:
+							target = fallback
+							break
+					if target < 0:
+						for fallback in range(KEY_F1, KEY_F24 + 1):
+							if not used.has(fallback):
+								target = fallback
+								break
+					if target < 0:
+						return
+				used[target] = true
+				saved.append(target)
+		keys = saved
+
+func _migrate_legacy_user_data() -> void:
+	# The app was renamed from 风物之诗琴 to GenshinInst. Keep desktop
+	# settings and the imported background when the new user dir is empty.
+	if FileAccess.file_exists(PATH):
+		return
+	var new_dir := OS.get_user_data_dir()
+	var old_dir := new_dir.get_base_dir().path_join("风物之诗琴")
+	if not DirAccess.dir_exists_absolute(old_dir):
+		return
+	DirAccess.make_dir_recursive_absolute(new_dir)
+	var old_config := old_dir.path_join("performance.cfg")
+	if FileAccess.file_exists(old_config):
+		DirAccess.copy_absolute(old_config, ProjectSettings.globalize_path(PATH))
+	var old_background := old_dir.path_join("background.png")
+	if FileAccess.file_exists(old_background) and not FileAccess.file_exists("user://background.png"):
+		DirAccess.copy_absolute(old_background, ProjectSettings.globalize_path("user://background.png"))
+
+static func letter_codes(letters: String) -> PackedInt32Array:
+	var codes := PackedInt32Array()
+	for letter in letters:
+		codes.append(letter.unicode_at(0))
+	return codes
+
+func valid_key(code: int) -> bool:
+	return (code in SPECIAL_KEYS or (KEY_F1 <= code and code <= KEY_F24)
+		or (KEY_KP_0 <= code and code <= KEY_KP_9)
+		or (KEY_A <= code and code <= KEY_Z) or (KEY_0 <= code and code <= KEY_9)
+		or code in [KEY_MINUS, KEY_EQUAL, KEY_BRACKETLEFT, KEY_BRACKETRIGHT,
+			KEY_BACKSLASH, KEY_SEMICOLON, KEY_APOSTROPHE, KEY_COMMA,
+			KEY_PERIOD, KEY_SLASH, KEY_QUOTELEFT])
+
+func key_label(code: int) -> String:
+	if code in SPECIAL_KEYS:
+		return tr(SPECIAL_KEYS[code])
+	if KEY_KP_0 <= code and code <= KEY_KP_9:
+		return "N%d" % (code - KEY_KP_0)
+	if KEY_F1 <= code and code <= KEY_F24:
+		return OS.get_keycode_string(code)
+	return String.chr(code)
+
+func number(name: String, low: int, high: int, fallback: int) -> int:
+	var stored = config.get_value("player", name, fallback)
+	return clampi(stored, low, high) if stored is int else fallback
+
+func save(bank: String, pitch: int, volume: int) -> Error:
+	for name in values:
+		config.set_value("player", name, values[name])
+	config.set_value("player", "keys", keys)
+	config.set_value("player", "bank", bank)
+	config.set_value("player", "pitch", pitch)
+	config.set_value("player", "volume", volume)
+	var temp := PATH + ".tmp"
+	var result := config.save(temp)
+	if result != OK:
+		return result
+	return DirAccess.rename_absolute(temp, PATH)

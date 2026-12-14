@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="384" height="384" viewBox="-96 -96 192 192">
+ <defs>
+  <radialGradient id="mist">
+   <stop stop-color="#5843ef" stop-opacity="0"/>
+   <stop offset=".44" stop-color="#5843ef" stop-opacity="0"/>
+   <stop offset=".62" stop-color="#494aff" stop-opacity=".46"/>
+   <stop offset=".732" stop-color="#505aff" stop-opacity=".6"/>
+   <stop offset=".81" stop-color="#515cff" stop-opacity=".25"/>
+   <stop offset="1" stop-color="#4833fe" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="light" x1="0%" y1="0%" x2="100%" y2="29%">
+   <stop stop-color="#7869ff"/>
+   <stop offset=".27" stop-color="#716bff"/>
+   <stop offset=".49" stop-color="#739bff"/>
+   <stop offset=".64" stop-color="#76dfff"/>
+   <stop offset=".79" stop-color="#607aff"/>
+   <stop offset="1" stop-color="#7262ff"/>
+  </linearGradient>
+  <radialGradient id="flare">
+   <stop stop-color="#a1f6ff" stop-opacity=".88"/>
+   <stop offset=".32" stop-color="#4fcaff" stop-opacity=".48"/>
+   <stop offset="1" stop-color="#377bff" stop-opacity="0"/>
+  </radialGradient>
+ </defs>
+ <circle r="96" fill="url(#mist)"/>
+ <g fill="none" stroke="url(#light)">
+  <circle r="70" stroke-width="15" opacity=".13"/>
+  <circle r="70" stroke-width="7" opacity=".32"/>
+  <circle r="70" stroke-width="2.6"/>
+ </g>
+ <ellipse cx="24" cy="-66" rx="23" ry="15" transform="rotate(20 24 -66)" fill="url(#flare)"/>
+ <ellipse cx="-18" cy="68" rx="18" ry="10" fill="url(#flare)" opacity=".66"/>
+ <g fill="#bfedff" opacity=".8">
+  <circle cx="48" cy="-45" r="1.6"/><circle cx="44" cy="-51" r=".9"/>
+  <circle cx="-52" cy="39" r="1.3"/><circle cx="-24" cy="57" r="1"/>
+  <circle cx="63" cy="18" r=".9"/><circle cx="-61" cy="-33" r="1.45"/>
+ </g>
+</svg>

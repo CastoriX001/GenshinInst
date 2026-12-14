@@ -1,0 +1,18 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1440" height="240" viewBox="0 0 720 120" fill="white">
+ <defs>
+  <path id="rim" fill-rule="evenodd" d="M-20 0A20 18 0 1 0 20 0A20 18 0 1 0-20 0M-12.5 0C-15-9-9-15-3-15C5-15 11-8 12.5 0C15 9 9 15 3 15C-5 15-11 8-12.5 0Z"/>
+  <path id="cross" d="M-9-8L-6-10 0-3 6-10 9-8 2 0 9 8 6 10 0 3-6 10-9 8-2 0Z"/>
+ </defs>
+ <g transform="translate(60 53)"><use xlink:href="#rim"/><circle r="5"/></g>
+ <g transform="translate(180 53)"><use xlink:href="#rim"/><circle cx="10" cy="10" r="5.5"/></g>
+ <g transform="translate(300 53)"><use xlink:href="#rim"/><use xlink:href="#cross"/></g>
+ <g transform="translate(420 53)"><use xlink:href="#rim"/><path d="M-7-9L5-11V-7L-7-5ZM-6-2L6-4V0L-6 2ZM-5 5L7 3V7L-5 9Z"/></g>
+ <g transform="translate(540 60) scale(.82) translate(-85 -85)">
+  <path d="M69 72C71 64 78 59 87 59C100 59 110 68 110 80C110 93 98 100 86 97L85 93C94 98 105 93 103 81C101 70 93 62 84 63C78 63 75 67 74 73Z"/>
+  <path d="M59 74L67 75L73 81L78 74L82 73L75 83L83 94L77 93L71 86L64 95H60L69 84Z"/>
+ </g>
+ <g transform="translate(660 60) scale(.82) translate(-84 -85)">
+  <path d="M84 97C70 96 61 88 61 77C61 66 69 59 80 59C89 59 97 64 101 73L95 72C88 64 81 61 74 63C61 67 69 89 82 93Z"/>
+  <path d="M84 73L92 74L98 80L103 73L106 72L100 82L109 94L102 93L96 86L90 94H86L94 84Z"/>
+ </g>
+</svg>

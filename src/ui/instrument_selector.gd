@@ -1,0 +1,396 @@
+extends ColorRect
+
+signal confirmed(index: int)
+
+const Instruments = preload("res://src/performance/instruments.gd")
+const Styles = preload("res://src/ui/drawer_theme.gd")
+const FRAME := preload("res://art/selector_frame.svg")
+const ARROW := preload("res://art/selector_arrow.svg")
+const FONT := preload("res://zh-cn.ttf")
+const DESIGN_SIZE := Vector2(960, 540)
+const CREAM := Color("#fff5df")
+const MUTED := Color("#c1d5d5")
+const GOLD := Color("#e5c68a")
+const TITLE_SIZE := 30
+const DRAG_STEP := 235.0
+const DRAG_THRESHOLD := 12.0
+
+var stage := Control.new()
+var description_panel := Panel.new()
+var description: Label
+var confirm_button := Button.new()
+var icons: Array[Texture2D] = []
+var offset := 0.0
+var target := 0
+var spin: Tween
+var description_motion: Tween
+var transition: Tween
+var pointer := -2 # -2 is idle, -1 is mouse, nonnegative is a touch index.
+var origin := Vector2.ZERO
+var start_offset := 0.0
+var dragged := false
+var closing := false
+var title_cache := {}
+
+
+func _ready() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	mouse_filter = MOUSE_FILTER_STOP
+	var blur := ShaderMaterial.new()
+	blur.shader = preload("res://shaders/about_blur.gdshader")
+	material = blur
+
+	var shade := ColorRect.new()
+	shade.color = Color("#142e4896")
+	shade.mouse_filter = MOUSE_FILTER_IGNORE
+	add_child(shade)
+	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	add_child(stage)
+	stage.size = DESIGN_SIZE
+	stage.mouse_filter = MOUSE_FILTER_IGNORE
+	stage.draw.connect(_draw_carousel)
+	resized.connect(_layout_stage)
+	_layout_stage()
+
+	for spec in Instruments.BANKS:
+		var file := "vocal.svg" if spec.id == "vocal" else "%s.png" % spec.id
+		icons.append(load("res://art/instrument_icons/" + file) as Texture2D)
+
+	var heading := _label("选择乐器", 25, CREAM, Rect2(56, 32, 180, 40))
+	stage.add_child(heading)
+	_icon(preload("res://art/close.svg"), Vector2(890, 49), "返回演奏（Esc）", dismiss)
+	_icon(ARROW, Vector2(85, 168), "上一件乐器（Q）", step.bind(-1))
+	_icon(ARROW, Vector2(875, 168), "下一件乐器（E）", step.bind(1)).flip_h = true
+
+	description_panel.position = Vector2(163, 325)
+	description_panel.size = Vector2(634, 114)
+	description_panel.mouse_filter = MOUSE_FILTER_IGNORE
+	description_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	stage.add_child(description_panel)
+	description = _label("", 16, CREAM, Rect2(12, 4, 610, 106))
+	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	description.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	description.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	description_panel.add_child(description)
+
+	confirm_button.text = "使用乐器"
+	confirm_button.position = Vector2(379, 452)
+	confirm_button.size = Vector2(202, 42)
+	confirm_button.focus_mode = FOCUS_NONE
+	confirm_button.add_theme_font_size_override("font_size", 18)
+	for state in ["font_color", "font_hover_color", "font_pressed_color"]:
+		confirm_button.add_theme_color_override(state, Color("#364358"))
+	confirm_button.add_theme_stylebox_override("normal", Styles.box(CREAM, 21, GOLD))
+	confirm_button.add_theme_stylebox_override("hover", Styles.box(Color.WHITE, 21, GOLD))
+	confirm_button.add_theme_stylebox_override("pressed", Styles.box(GOLD, 21))
+	confirm_button.add_theme_stylebox_override("disabled", Styles.box(Color("#fff5df34"), 21))
+	confirm_button.pressed.connect(_confirm)
+	stage.add_child(confirm_button)
+	var hint_text := "左右滑动"
+	if not OS.has_feature("mobile"):
+		hint_text += "   ·   Q / E 切换"
+	var hint := _label(hint_text, 13, MUTED, Rect2(300, 500, 360, 22))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stage.add_child(hint)
+	hide()
+
+
+func _label(value: String, points: int, tint: Color, rect: Rect2) -> Label:
+	var label := Label.new()
+	label.text = value
+	label.position = rect.position
+	label.size = rect.size
+	label.mouse_filter = MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", points)
+	label.add_theme_color_override("font_color", tint)
+	return label
+
+
+func _icon(texture: Texture2D, center: Vector2, tooltip: String, action: Callable) -> TextureButton:
+	var button := TextureButton.new()
+	button.texture_normal = texture
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	button.ignore_texture_size = true
+	button.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+	button.size = Vector2(44, 44)
+	button.position = center - button.size * 0.5
+	button.tooltip_text = tooltip
+	button.focus_mode = FOCUS_NONE
+	button.pressed.connect(action)
+	stage.add_child(button)
+	return button
+
+
+func _layout_stage() -> void:
+	var factor := minf(size.x / DESIGN_SIZE.x, size.y / DESIGN_SIZE.y)
+	stage.scale = Vector2.ONE * factor
+	stage.position = (size - DESIGN_SIZE * factor) * 0.5
+
+
+func present(index: int) -> void:
+	if transition:
+		transition.kill()
+	closing = false
+	pointer = -2
+	dragged = false
+	target = index
+	_set_offset(float(index))
+	show()
+	modulate.a = 0.0
+	_set_description_blend(0.0)
+	_reveal_description()
+	transition = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	transition.tween_property(self, "modulate:a", 1.0, 0.18)
+
+
+func warm_up(index: int) -> void:
+	# Prime the carousel fonts, icon textures and blur shader before first open.
+	if visible:
+		return
+	target = index
+	_set_offset(float(index))
+	description.text = Instruments.BANKS[index].description.replace("\n", "")
+	_set_description_blend(1.0)
+	confirm_button.disabled = false
+	modulate.a = 0.001
+	show()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if transition != null:
+		return
+	hide()
+	modulate.a = 1.0
+	_set_description_blend(0.0)
+
+
+func dismiss() -> void:
+	if closing:
+		return
+	closing = true
+	pointer = -2
+	if spin:
+		spin.kill()
+	if transition:
+		transition.kill()
+	transition = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	transition.tween_property(self, "modulate:a", 0.0, 0.16)
+	transition.tween_callback(hide)
+
+
+func handle_key(event: InputEventKey) -> void:
+	if not event.pressed or event.echo or closing:
+		return
+	var key := event.physical_keycode if event.physical_keycode else event.keycode
+	match key:
+		KEY_Q, KEY_LEFT:
+			step(-1)
+		KEY_E, KEY_RIGHT:
+			step(1)
+		KEY_ENTER, KEY_KP_ENTER:
+			_confirm()
+		KEY_ESCAPE:
+			dismiss()
+
+
+func step(direction: int) -> void:
+	if not closing and pointer == -2:
+		_snap_to(target + direction)
+
+
+func _confirm() -> void:
+	if not closing and not _moving():
+		confirmed.emit(posmod(target, icons.size()))
+		dismiss()
+
+
+func _moving() -> bool:
+	return dragged or (spin != null and spin.is_running())
+
+
+func _snap_to(index: int) -> void:
+	if spin:
+		spin.kill()
+	target = index
+	_animate_description(false)
+	confirm_button.disabled = true
+	var distance := absf(float(target) - offset)
+	spin = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	spin.tween_method(_set_offset, offset, float(target), clampf(0.16 + distance * 0.19, 0.18, 0.42))
+	spin.tween_callback(_settle)
+
+
+func _settle() -> void:
+	target = posmod(target, icons.size())
+	_set_offset(float(target))
+	_reveal_description()
+
+
+func _set_offset(value: float) -> void:
+	offset = value
+	stage.queue_redraw()
+
+
+func _reveal_description() -> void:
+	var spec: Dictionary = Instruments.BANKS[target]
+	description.text = spec.description.replace("\n", "")
+	_animate_description(true)
+	confirm_button.disabled = false
+
+
+func _animate_description(reveal: bool) -> void:
+	if description_motion:
+		description_motion.kill()
+	description_motion = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	description_motion.tween_method(_set_description_blend, description_panel.modulate.a,
+		1.0 if reveal else 0.0, 0.23 if reveal else 0.12)
+
+
+func _set_description_blend(blend: float) -> void:
+	description_panel.modulate.a = blend
+	description_panel.position.y = 325.0 + 17.0 * (1.0 - blend)
+
+
+func _relative(slot: int) -> float:
+	return float(slot) - offset
+
+
+func _depth(relative: float) -> float:
+	return smoothstep(1.45, 0.0, absf(relative))
+
+
+func _center(relative: float) -> Vector2:
+	return Vector2(480.0 + 323.0 * sin(relative * 0.93), 156.0 - 43.0 * (1.0 - _depth(relative)))
+
+
+func _draw_carousel() -> void:
+	if icons.is_empty():
+		return
+	_draw_turntable()
+	stage.draw_colored_polygon(PackedVector2Array([Vector2(470, 322), Vector2(480, 318), Vector2(490, 322), Vector2(480, 326)]), GOLD)
+	var center_slot := roundi(offset)
+	var far_side := -1 if offset >= float(center_slot) else 1
+	for slot in [center_slot + far_side, center_slot - far_side, center_slot]:
+		_draw_instrument(slot)
+
+
+func _draw_turntable() -> void:
+	var rim := PackedVector2Array()
+	var light := PackedColorArray()
+	var glow := PackedColorArray()
+	for segment in 97:
+		var angle := PI * segment / 96.0
+		var depth := sin(angle)
+		var strength := smoothstep(0.0, 0.75, depth)
+		rim.append(Vector2(480 + 355 * cos(angle), 225 + 97 * depth))
+		light.append(Color(CREAM, 0.47 * strength))
+		glow.append(Color(GOLD, 0.08 * strength))
+	stage.draw_polyline_colors(rim, glow, 6.0, true)
+	stage.draw_polyline_colors(rim, light, 1.2, true)
+
+
+func _draw_instrument(slot: int) -> void:
+	var relative := _relative(slot)
+	var index := posmod(slot, icons.size())
+	var depth := _depth(relative)
+	var opacity := lerpf(0.66, 1.0, depth) * (1.0 - smoothstep(1.0, 1.5, absf(relative)))
+	var zoom := lerpf(0.55, 1.0, depth)
+	var center := _center(relative)
+	var accent: Color = Instruments.BANKS[index].color
+	stage.draw_set_transform(center, 0.0, Vector2.ONE * zoom)
+	var enamel := Color("#182943").lerp(accent, 0.42)
+	stage.draw_circle(Vector2(0, 5), 96, Color("#0c182b", opacity * 0.5), true, -1, true)
+	stage.draw_circle(Vector2.ZERO, 96, Color(enamel, 1.0 - smoothstep(1.0, 1.5, absf(relative))), true, -1, true)
+	stage.draw_texture_rect(FRAME, Rect2(-128, -128, 256, 256), false, Color(1, 1, 1, opacity))
+	var icon := icons[index]
+	if icon != null:
+		var dimensions := icon.get_size()
+		dimensions *= 149.0 / maxf(dimensions.x, dimensions.y)
+		stage.draw_texture_rect(icon, Rect2(-dimensions * 0.5, dimensions), false, Color(1, 1, 1, opacity))
+	stage.draw_set_transform(Vector2.ZERO)
+	var english := TranslationServer.get_locale() == "en"
+	var width := lerpf(268.0, 414.0, smoothstep(0.72, 1.0, depth))
+	var caption_key := "%s:%d" % [TranslationServer.get_locale(), index]
+	if not title_cache.has(caption_key):
+		var title := tr(Instruments.BANKS[index].name)
+		title_cache[caption_key] = [title, FONT.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, TITLE_SIZE).x]
+	var caption: String = title_cache[caption_key][0]
+	# Scale one raster size smoothly instead of generating glyphs at every step.
+	var factor := lerpf(17.0, 24.0 if english else 30.0, depth) / TITLE_SIZE
+	var measured: float = title_cache[caption_key][1]
+	factor = minf(factor, width / maxf(1.0, measured))
+	stage.draw_set_transform(center + Vector2(0, 8 + 140 * zoom), 0, Vector2.ONE * factor)
+	stage.draw_string(FONT, Vector2(-measured * 0.5, 0), caption,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, TITLE_SIZE, Color(CREAM, opacity))
+	stage.draw_set_transform(Vector2.ZERO)
+
+
+func _gui_input(event: InputEvent) -> void:
+	if closing:
+		return
+	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		return
+	if event is InputEventMouseButton:
+		match event.button_index:
+			MOUSE_BUTTON_LEFT:
+				_pointer_button(-1, event.position, event.pressed)
+			MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_UP:
+				if event.pressed:
+					step(-1)
+			MOUSE_BUTTON_WHEEL_RIGHT, MOUSE_BUTTON_WHEEL_DOWN:
+				if event.pressed:
+					step(1)
+	elif event is InputEventMouseMotion:
+		_pointer_drag(-1, event.position)
+	elif event is InputEventScreenTouch:
+		_pointer_button(event.index, event.position, event.pressed, event.canceled)
+	elif event is InputEventScreenDrag:
+		_pointer_drag(event.index, event.position)
+
+
+func _pointer_button(id: int, point: Vector2, pressed: bool, canceled := false) -> void:
+	var local := (point - stage.position) / stage.scale.x
+	if pressed and pointer == -2 and Rect2(128, 60, 704, 258).has_point(local):
+		pointer = id
+		origin = local
+		start_offset = offset
+		dragged = false
+	elif not pressed and pointer == id:
+		pointer = -2
+		if dragged:
+			dragged = false
+			var delta := offset - start_offset
+			var destination := roundi(offset)
+			if absf(delta) >= 0.16 and destination == roundi(start_offset):
+				destination += 1 if delta > 0.0 else -1
+			_snap_to(destination if not canceled else roundi(start_offset))
+		elif not canceled and not _moving():
+			_pick_card(local)
+
+
+func _pointer_drag(id: int, point: Vector2) -> void:
+	if pointer != id:
+		return
+	var distance := (point.x - stage.position.x) / stage.scale.x - origin.x
+	if not dragged and absf(distance) >= DRAG_THRESHOLD:
+		dragged = true
+		if spin and spin.is_running():
+			spin.kill()
+			start_offset = offset
+		_animate_description(false)
+		confirm_button.disabled = true
+	if dragged:
+		_set_offset(start_offset - distance / DRAG_STEP)
+
+
+func _pick_card(point: Vector2) -> void:
+	for relative in [0, -1, 1]:
+		var center := _center(relative)
+		var extent := 100.0 * lerpf(0.55, 1.0, _depth(relative))
+		if not Rect2(center - Vector2(extent, extent), Vector2(extent * 2.0, extent * 2.0 + 50.0)).has_point(point):
+			continue
+		if relative == 0:
+			_confirm()
+		else:
+			step(relative)
+		return

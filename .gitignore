@@ -1,0 +1,15 @@
+/.godot/
+/.import/
+/build/
+/built/
+/dist/
+/_archive/
+/android/build/
+.DS_Store
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+export_credentials.cfg
+override.cfg
+.env*
