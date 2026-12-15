@@ -1,12 +1,11 @@
 extends Control
 
 signal initialized
-signal startup_progress(value: float)
 var staged_start := false
 
 var prefs := preload("res://src/app/preferences.gd").new()
 var key_buttons: Array[Button] = []
-const PITCH_LABELS := ["降八度", "降半音", "原调", "升半音", "升八度"]
+const PITCH_LABELS := ["降八度", "降半音", "原调", "升半音", "升八度", "延音"]
 const PITCH_STEPS := [-12, -1, 0, 1, 12]
 var waiting_key := -1
 var hint := Label.new()
@@ -30,6 +29,8 @@ var capture: BackBufferCopy
 var fx_page := preload("res://src/ui/fx_panel.gd").new()
 var sends: Array[AudioStreamPlayer] = []
 var ready_to_save := false
+var quitting := false
+var original_auto_quit := true
 var save_timer := Timer.new()
 var pages := TabContainer.new()
 const ButtonMotion = preload("res://src/ui/button_motion.gd")
@@ -39,8 +40,12 @@ const STEPS := [0, 2, 4, 5, 7, 9, 11]
 var bank := 0
 var transpose := 0
 var samples: Array[AudioStream] = []
+var pitch_maps := {}
 var instrument_name := Button.new()
+var pitch_buttons := {}
+var pitch_flashes := {}
 var pitch_label := Button.new()
+var shadows := {}
 var name_glow := ShaderMaterial.new()
 const STAFF := preload("res://art/staff.svg")
 const CLEFS := preload("res://art/clefs.svg")
@@ -83,12 +88,13 @@ var keycap := preload("res://src/ui/drawer_theme.gd").box(Color("#fffefb"), 3)
 const SOLFEGE := ["do", "re", "mi", "fa", "sol", "la", "ti"]
 var note_images: Array[Texture2D] = []
 var active_pads: Array = []
-var instrument_picker := OptionButton.new()
+const Choice = preload("res://src/ui/glass_choice.gd")
+var instrument_picker := Choice.new()
 var instrument_description := Label.new()
 const FONT := preload("res://zh-cn.ttf")
 const ECHO_RING := preload("res://art/echo_ring.svg")
 const RING := preload("res://art/around.svg")
-const LEVEL := -11.0
+const LEVEL := -7.0
 var input_generation := 0
 var active_pointers := {}
 var owners := {} # Input source -> screen pad, ordered from high to low.
@@ -96,6 +102,7 @@ var held := PackedInt32Array()
 var pulses := PackedFloat32Array()
 var key_feedback := PackedFloat32Array()
 var pad_scales := PackedFloat32Array()
+var safe_margin := 0.0
 var hovered_pad := -1
 var mouse_point := Vector2.INF
 var centers := PackedVector2Array()
@@ -104,13 +111,19 @@ var voices: Array[AudioStreamPlayer] = []
 var alternate := PackedInt32Array()
 var fades := {}
 var sustained_slots := {}
-var last_vocal_slot := -1
-var tail_voices: Array[AudioStreamPlayer] = []
-var tail_sends: Array[AudioStreamPlayer] = []
+var pedal := Button.new()
+var pedal_slots := {}
+var pedal_held := false
+var pedal_latched := false
+var confirmation := ColorRect.new()
+var releases := {}
+var drawer_margin := 0.0
+var live_pitch := 0
+var previous_low_usage := OS.low_processor_usage_mode
 var loading_serial := 0
 var loading_index := -1
 
-var language_picker := OptionButton.new()
+var language_picker := Choice.new()
 var settings_heading := Label.new()
 var label_buttons: Array[Button] = []
 var pitch_captions: Array[Label] = []
@@ -128,6 +141,7 @@ func _ready() -> void:
 	# The imported font has fixed 2x sampling, independent of window resizes.
 	get_window().set_use_font_oversampling(false)
 	Input.use_accumulated_input = false
+	OS.low_processor_usage_mode = true
 	add_child(backdrop)
 	backdrop.show_behind_parent = true
 	held.resize(21)
@@ -138,7 +152,7 @@ func _ready() -> void:
 	alternate.resize(21)
 	centers.resize(21)
 	if staged_start:
-		await _startup_step(0.08)
+		await get_tree().process_frame
 	rack.setup(prefs.config)
 	for slot in 42:
 		var voice := AudioStreamPlayer.new()
@@ -152,31 +166,33 @@ func _ready() -> void:
 	_save_timer_setup()
 	effects.bus = &"Effects"
 	add_child(effects)
-	effects.volume_db = -14
+	effects.volume_db = -12
 	for file in ["open", "close", "00001"]:
 		ui_sounds[file] = load("res://samples/ui/%s.wav" % file)
 	if staged_start:
-		await _startup_step(0.22)
+		await get_tree().process_frame
 	_build_toolbar()
 	capture = BackBufferCopy.new()
 	capture.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
 	capture.hide()
 	add_child(capture)
 	if staged_start:
-		await _startup_step(0.34)
+		await get_tree().process_frame
 	add_child(about)
 	about.hide()
 	if staged_start:
-		await _startup_step(0.44)
+		await get_tree().process_frame
 	add_child(instrument_selector)
 	instrument_selector.confirmed.connect(func(index: int):
 		if index != bank:
 			_select_bank(index))
 	for button in find_children("*", "BaseButton", true, false):
+		if button is Choice:
+			continue
 		button.set_script(ButtonMotion)
 		button.connect_motion()
 	if staged_start:
-		await _startup_step(0.56)
+		await get_tree().process_frame
 	add_child(practice)
 	for overlay in [instrument_selector, about, practice]:
 		overlay.visibility_changed.connect(_sync_overlay_capture)
@@ -189,6 +205,7 @@ func _ready() -> void:
 	practice.visibility_changed.connect(_refresh_pad_hover)
 	practice.changed.connect(_update_practice)
 	practice.preview_step.connect(_preview_step)
+	practice.pitch_changed.connect(_flash_pitch)
 	practice.play_step.connect(_play_step)
 	get_window().mouse_exited.connect(_clear_pad_hover)
 	for overlay in [instrument_selector, about, backdrop.picker, backdrop.warning]:
@@ -196,9 +213,11 @@ func _ready() -> void:
 	_select_bank(Instruments.saved_index(prefs.config.get_value("player", "bank", "lyre")), true)
 	_set_pitch(prefs.number("pitch", -24, 24, 0))
 	if staged_start:
-		await _startup_step(0.80)
+		await get_tree().process_frame
 	_apply_language()
 	ready_to_save = true
+	original_auto_quit = get_tree().auto_accept_quit
+	get_tree().auto_accept_quit = false
 	limiter = AudioEffectHardLimiter.new()
 	limiter.ceiling_db = -1.0
 	AudioServer.add_bus_effect(0, limiter)
@@ -208,23 +227,17 @@ func _ready() -> void:
 	if staged_start:
 		show()
 		# Render the pads, drawer and carousel in separate frames under the intro.
-		await _startup_step(0.88)
+		await get_tree().process_frame
 		await _warm_settings_ui()
-		startup_progress.emit(0.94)
 		await instrument_selector.warm_up(bank)
-		startup_progress.emit(0.99)
-		set_process_input(true)
+		await practice.warm_up()
 		initialized.emit()
 	else:
 		_warm_settings_ui.call_deferred()
 		instrument_selector.warm_up.call_deferred(bank)
 
-func _startup_step(value: float) -> void:
-	startup_progress.emit(value)
-	await get_tree().process_frame
-
 func _sync_overlay_capture() -> void:
-	capture.visible = instrument_selector.visible or about.visible or practice.visible
+	capture.visible = confirmation.visible or instrument_selector.visible or about.visible or practice.visible
 
 func _warm_settings_ui() -> void:
 	# First opening the drawer initializes its font atlas and glass shader.
@@ -244,7 +257,9 @@ func _warm_settings_ui() -> void:
 	drawer.modulate.a = 1.0
 
 func _exit_tree() -> void:
-	_stop_tails()
+	get_tree().auto_accept_quit = original_auto_quit
+	_stop_voices()
+	OS.low_processor_usage_mode = previous_low_usage
 	if limiter:
 		for index in AudioServer.get_bus_effect_count(0):
 			if AudioServer.get_bus_effect(0, index) == limiter:
@@ -266,6 +281,33 @@ func _icon(parent: Control, texture: String, center: Vector2, diameter: float, a
 	parent.add_child(icon)
 	return icon
 
+func _add_text_shadow(button: Button) -> void:
+	var shadow := Button.new()
+	shadow.flat = true
+	shadow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shadow.focus_mode = Control.FOCUS_NONE
+	for state in ["normal","hover","pressed","focus","hover_pressed"]:
+		shadow.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+		var ink: String = "font_color" if state == "normal" else "font_" + state + "_color"
+		shadow.add_theme_color_override(ink, Color("#182c405c"))
+		button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+		button.add_theme_color_override(ink, Color("#80e7d5") if "pressed" in state else Color.WHITE)
+	shadow.add_theme_color_override("font_outline_color", Color("#182c4022"))
+	shadow.add_theme_constant_override("outline_size", 1)
+	toolbar.add_child(shadow)
+	shadows[button] = shadow
+	button.item_rect_changed.connect(_sync_shadow.bind(button))
+	_sync_shadow(button)
+
+
+func _sync_shadow(button: Button) -> void:
+	var shadow: Button = shadows[button]
+	shadow.text = button.text
+	shadow.add_theme_font_size_override("font_size", button.get_theme_font_size("font_size"))
+	shadow.size = button.size
+	shadow.position = button.position + Vector2(0, 1.5)
+
+
 func _build_toolbar() -> void:
 	for index in 7:
 		note_images.append(load("res://art/pad_note_%d.svg" % index))
@@ -277,10 +319,10 @@ func _build_toolbar() -> void:
 	const NAME_CENTER := Vector2(480, 69)
 	_icon(toolbar, "miner", NAME_CENTER - Vector2(205, 0), 44, func(): _select_bank(bank - 1))
 	_icon(toolbar, "Add", NAME_CENTER + Vector2(205, 0), 44, func(): _select_bank(bank + 1))
-	_icon(toolbar, "lower", Vector2(317, 151), 44, func(): _set_pitch(_manual_pitch() - 12))
-	_icon(toolbar, "miner", Vector2(377, 151), 44, func(): _set_pitch(_manual_pitch() - 1))
-	_icon(toolbar, "Add", Vector2(583, 151), 44, func(): _set_pitch(_manual_pitch() + 1))
-	_icon(toolbar, "higher", Vector2(643, 151), 44, func(): _set_pitch(_manual_pitch() + 12))
+	pitch_buttons[-12] = _icon(toolbar, "lower", Vector2(317, 151), 44, func(): _set_pitch(_manual_pitch() - 12, -12))
+	pitch_buttons[-1] = _icon(toolbar, "miner", Vector2(377, 151), 44, func(): _set_pitch(_manual_pitch() - 1, -1))
+	pitch_buttons[1] = _icon(toolbar, "Add", Vector2(583, 151), 44, func(): _set_pitch(_manual_pitch() + 1, 1))
+	pitch_buttons[12] = _icon(toolbar, "higher", Vector2(643, 151), 44, func(): _set_pitch(_manual_pitch() + 12, 12))
 	title_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	title_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	title_icon.size = Vector2(96, 96)
@@ -295,11 +337,12 @@ func _build_toolbar() -> void:
 	instrument_name.position = NAME_CENTER - instrument_name.size / 2
 	instrument_name.flat = true
 	instrument_name.focus_mode = Control.FOCUS_NONE
-	instrument_name.tooltip_text = "选择乐器"
+	instrument_name.tooltip_text = "选择音源"
 	instrument_name.add_theme_font_size_override("font_size", 42)
 	name_glow.shader = preload("res://shaders/name_glow.gdshader")
 	instrument_name.material = name_glow
 	instrument_name.pressed.connect(_show_instrument_selector)
+	_add_text_shadow(instrument_name)
 	toolbar.add_child(instrument_name)
 	pitch_label.flat = true
 	pitch_label.position = Vector2(405, 121)
@@ -309,11 +352,14 @@ func _build_toolbar() -> void:
 	pitch_label.focus_mode = Control.FOCUS_NONE
 	pitch_label.pressed.connect(func(): _set_pitch(0))
 	pitch_label.tooltip_text = "点击恢复原调"
+	_add_text_shadow(pitch_label)
 	toolbar.add_child(pitch_label)
+	pitch_buttons[0] = pitch_label
 	for control in toolbar.get_children():
-		header_controls[control] = control.position.y
+		if control.mouse_filter != Control.MOUSE_FILTER_IGNORE or control == title_icon:
+			header_controls[control] = control.position.y
 	toolbar.draw.connect(_draw_header)
-	for button in [practice_button, practice_restart]:
+	for button in [practice_button, practice_restart, pedal]:
 		button.focus_mode = Control.FOCUS_NONE
 		button.size = Vector2(122, 42)
 		button.add_theme_stylebox_override("normal", preload("res://src/ui/drawer_theme.gd").box(Color("#123d5470"), 21, Color("#fffaf099")))
@@ -322,10 +368,25 @@ func _build_toolbar() -> void:
 		button.add_theme_stylebox_override("pressed", pressed_style)
 		button.add_theme_stylebox_override("hover_pressed", pressed_style)
 		toolbar.add_child(button)
-	practice_button.position = Vector2(818, 72)
+	pedal.position = Vector2(818, 72)
+	pedal.draw.connect(_draw_pedal_keycap)
+	pedal.text = "延音"
+	pedal.tooltip_text = "延音踏板"
+	pedal.toggle_mode = true
+	pedal.add_theme_color_override("font_pressed_color", Color("#ffe4a1"))
+	pedal.pressed.connect(func():
+		pedal_latched = pedal.button_pressed
+		pedal.button_pressed = pedal_latched or pedal_held)
+	pedal.toggled.connect(func(enabled):
+		pedal.text = ("●  " + tr("延音")) if enabled else "延音"
+		if not enabled:
+			for slot in pedal_slots.keys():
+				_finish_note(slot)
+			pedal_slots.clear())
+	practice_button.position = Vector2(818, 126)
 	practice_button.text = "乐谱演奏"
 	practice_button.pressed.connect(_toggle_practice)
-	practice_restart.position = Vector2(818, 126)
+	practice_restart.position = Vector2(818, 180)
 	practice_restart.text = "重新练习"
 	practice_restart.hide()
 	practice_restart.pressed.connect(func():
@@ -348,7 +409,7 @@ func _build_toolbar() -> void:
 	score_track.add_child(practice_status)
 	mode_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(mode_layer)
-	unlock_hint.text = "轻点上方空白处显示「恢复界面」，或按 Esc 退出"
+	unlock_hint.text = "轻点右上方空白处显示「恢复界面」，或按 Esc 退出"
 	unlock_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	unlock_hint.position = Vector2(180, 38)
 	unlock_hint.size = Vector2(600, 36)
@@ -364,7 +425,7 @@ func _build_toolbar() -> void:
 	performance_lock.position = Vector2(818, 18)
 	performance_lock.size = Vector2(122, 42)
 	performance_lock.text = "纯净演奏"
-	performance_lock.tooltip_text = "隐藏界面，轻点上方空白处显示「恢复界面」，或按 Esc 退出"
+	performance_lock.tooltip_text = "隐藏界面，轻点右上方空白处显示「恢复界面」，或按 Esc 退出"
 	var styles := preload("res://src/ui/drawer_theme.gd")
 	performance_lock.add_theme_stylebox_override("normal", styles.box(Color("#123d5470"), 21, Color("#fffaf099")))
 	performance_lock.add_theme_stylebox_override("hover", styles.box(Color("#225464cc"), 21))
@@ -423,7 +484,7 @@ func _build_toolbar() -> void:
 	_build_general(content)
 	_volume_row(content, "总音量", "volume", &"Master")
 	_volume_row(content, "音效音量", "effects_volume", &"Effects")
-	_volume_row(content, "乐器音量", "instrument_volume", &"Instruments")
+	_volume_row(content, "音源音量", "instrument_volume", &"Instruments")
 	_settings_divider(content)
 	var preview := TextureRect.new()
 	preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -460,7 +521,7 @@ func _lock_performance(locked: bool) -> void:
 	unlock_hint.hide()
 	if not locked:
 		performance_lock.text = "纯净演奏"
-	performance_lock.tooltip_text = "" if locked else "隐藏界面，轻点上方空白处显示「恢复界面」，或按 Esc 退出"
+	performance_lock.tooltip_text = "" if locked else "隐藏界面，轻点右上方空白处显示「恢复界面」，或按 Esc 退出"
 	performance_lock.show()
 	performance_lock.mouse_filter = Control.MOUSE_FILTER_IGNORE if locked else Control.MOUSE_FILTER_STOP
 	for control in toolbar.get_children():
@@ -483,7 +544,7 @@ func _set_interface_alpha(value: float) -> void:
 		control.modulate.a = value
 	# Pad positions use the stationary layout origin, independent of the slide.
 	toolbar.position = mode_layer.position - Vector2(0, 16 * (1.0 - value)) * toolbar.scale
-	settings_anchor.position = Vector2(24, 15 - 12 * (1.0 - value)) * panel_scale
+	settings_anchor.position = Vector2(safe_margin, 0) + Vector2(24, 15 - 12 * (1.0 - value)) * panel_scale
 
 
 func _show_mode_hint() -> void:
@@ -551,10 +612,13 @@ func _fit_title() -> void:
 			points -= 1
 	instrument_name.add_theme_font_size_override("font_size", points)
 	instrument_name.text = caption
+	_sync_shadow(instrument_name)
 	instrument_name.size = Vector2(350, 54)
 	header_controls[instrument_name] = 69.0 - instrument_name.size.y * 0.5
 
 func _apply_language() -> void:
+	if pedal.button_pressed:
+		pedal.text = "●  " + tr("延音")
 	var english := TranslationServer.get_locale() == "en"
 	get_window().title = "GenshinInst"
 	language_caption.text = "Language / 语言" if english else "语言 / Language"
@@ -584,12 +648,12 @@ func _apply_language() -> void:
 		pitch_captions[i].text = tr(PITCH_LABELS[i]).replace(" ", "\n")
 		pitch_captions[i].add_theme_font_size_override("font_size", 14 if english else 16)
 	for option in sliders:
-		var spec: Array = prefs.OPTIONS[option]
+		var spec: Array = prefs.options[option]
 		sliders[option].tooltip_text = tr("双击恢复默认值 %d") % spec[3]
 	for i in Instruments.BANKS.size():
 		instrument_picker.set_item_text(i, tr(Instruments.BANKS[i].name))
 	instrument_picker.add_theme_font_size_override("font_size", 16 if english else 18)
-	for button in [practice_button, practice_restart, performance_lock]:
+	for button in [practice_button, practice_restart, performance_lock, pedal]:
 		button.add_theme_font_size_override("font_size", 14 if english else 17)
 		button.position.x = 776 if english else 818
 		button.size.x = 164 if english else 122
@@ -696,10 +760,77 @@ func _build_general(content: VBoxContainer) -> void:
 
 	var info := Button.new()
 	info.text = "关于"
-	info.position = Vector2(SETTINGS_INSET + SETTINGS_WIDTH - 94, 20)
-	info.size = Vector2(94, 40)
+	info.icon = preload("res://art/about_mark.svg")
+	info.expand_icon = true
+	info.add_theme_constant_override("icon_max_width", 20)
+	info.add_theme_constant_override("h_separation", 1)
+	info.add_theme_color_override("icon_normal_color",Color("#334959"))
+	info.add_theme_color_override("icon_hover_color",Color("#287872"))
+	var actions := HBoxContainer.new()
+	actions.name = "HeaderActions"
+	actions.position = Vector2(SETTINGS_INSET + SETTINGS_WIDTH - 185, 20)
+	actions.size = Vector2(185,40)
+	actions.add_theme_constant_override("separation", 8)
+	drawer.add_child(actions)
+	info.custom_minimum_size = Vector2(98,40)
+	info.focus_mode = Control.FOCUS_NONE
+	for state in ["normal","hover","pressed","focus"]:
+		var frame := drawer.theme.get_stylebox(state,"Button").duplicate()
+		frame.content_margin_left = 18
+		frame.content_margin_right = 15
+		info.add_theme_stylebox_override(state,frame)
 	info.pressed.connect(_show_about)
-	drawer.add_child(info)
+	actions.add_child(info)
+	var exit := Button.new()
+	exit.text = "退出"
+	exit.custom_minimum_size = Vector2(79,40)
+	exit.focus_mode = Control.FOCUS_NONE
+	exit.add_theme_color_override("font_color", Color("#945046"))
+	actions.add_child(exit)
+	var styles := preload("res://src/ui/drawer_theme.gd")
+	add_child(confirmation)
+	confirmation.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	confirmation.hide()
+	confirmation.z_index = 12
+	var blur := ShaderMaterial.new()
+	blur.shader = preload("res://shaders/about_blur.gdshader")
+	confirmation.material = blur
+	confirmation.visibility_changed.connect(_sync_overlay_capture)
+	var center := CenterContainer.new()
+	confirmation.add_child(center)
+	center.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var card := PanelContainer.new()
+	center.add_child(card)
+	styles.modal_card(card)
+	var column := VBoxContainer.new()
+	card.add_child(column)
+	column.add_theme_constant_override("separation", 17)
+	var title := Label.new()
+	title.text = "退出游戏"
+	title.add_theme_font_size_override("font_size", 23)
+	column.add_child(title)
+	column.add_child(styles.modal_rule())
+	var prompt := Label.new()
+	prompt.text = "确定结束演奏并退出游戏？"
+	column.add_child(prompt)
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 14)
+	column.add_child(buttons)
+	var cancel := Button.new()
+	var confirm := Button.new()
+	for button in [cancel,confirm]:
+		button.custom_minimum_size = Vector2(150,42)
+		buttons.add_child(button)
+		styles.modal_action(button,button == confirm)
+	cancel.text = "取消"
+	confirm.text = "退出"
+	cancel.pressed.connect(confirmation.hide)
+	exit.pressed.connect(func():
+		_release_inputs()
+		confirmation.show()
+		cancel.grab_focus())
+	confirm.pressed.connect(_quit_game)
+
 	about.outside_pressed.connect(func():
 		if panel_open:
 			_toggle_settings())
@@ -715,6 +846,8 @@ func _show_about() -> void:
 	about.present()
 
 func _release_inputs() -> void:
+	pedal_held = false
+	pedal.button_pressed = pedal_latched
 	input_generation += 1
 	active_pointers.clear()
 	for pad in sustained_slots.keys():
@@ -736,12 +869,12 @@ func _effect(file: String) -> void:
 
 func _build_layout_page() -> void:
 	var page := VBoxContainer.new()
-	page.name = "琴盘布局"
-	page.add_theme_constant_override("separation", 11)
+	page.name = "界面布局"
+	page.add_theme_constant_override("separation", 4)
 
 	pages.add_child(page)
-	for option in prefs.OPTIONS:
-		var spec: Array = prefs.OPTIONS[option]
+	for option in prefs.options:
+		var spec: Array = prefs.options[option]
 		var label := Label.new()
 		var slider := HSlider.new()
 		slider.min_value = spec[1]
@@ -751,14 +884,15 @@ func _build_layout_page() -> void:
 		label.text = spec[0]
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var reading := Label.new()
-		reading.text = "%d" % slider.value
+		var suffix := "%" if option == "safe_margin" else ""
+		reading.text = str(int(slider.value)) + suffix
 		reading.add_theme_color_override("font_color", Color("#ffe2a4"))
 		var row := HBoxContainer.new()
 		row.add_child(label)
 		row.add_child(reading)
 		slider.value_changed.connect(func(value):
 			prefs.values[option] = int(value)
-			reading.text = "%d" % value
+			reading.text = str(int(value)) + suffix
 			_layout())
 		slider.value_changed.connect(func(_value): save_timer.start())
 		slider.tooltip_text = tr("双击恢复默认值 %d") % spec[3]
@@ -767,17 +901,55 @@ func _build_layout_page() -> void:
 		slider.drag_ended.connect(func(_changed): _preview_layout(null))
 		sliders[option] = slider
 		page.add_child(row)
-		page.add_child(slider)
+		if option == "safe_margin":
+			var holder := Control.new()
+			holder.custom_minimum_size.y = slider.custom_minimum_size.y
+			page.add_child(holder)
+			holder.add_child(slider)
+			slider.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			slider.drag_ended.connect(func(_changed):
+				drawer_margin = safe_margin
+				slider.position.x = 0)
+		else:
+			page.add_child(slider)
 	var reset := Button.new()
 	reset.custom_minimum_size.y = 44
 	reset.text = "恢复默认布局"
 	reset.pressed.connect(func():
 		for option in sliders:
-			sliders[option].value = prefs.OPTIONS[option][3]
+			if option != "safe_margin":
+				sliders[option].value = prefs.options[option][3]
 		_save())
 	page.add_child(reset)
 
-func _stop_voices() -> void:
+func _release_bank() -> void:
+	# Leave the existing playback cursors intact. Only replace occupied slots.
+	for slot in voices.size():
+		for pool in [voices, sends]:
+			var old: AudioStreamPlayer = pool[slot]
+			if not old.playing:
+				continue
+			var fresh := AudioStreamPlayer.new()
+			fresh.bus = old.bus
+			add_child(fresh)
+			pool[slot] = fresh
+			var release := clampf(float(old.stream.get_meta("release_seconds",0.35)), 0.05, 2.5)
+			var fade := create_tween()
+			releases[old] = fade
+			fade.tween_property(old, "volume_db", old.volume_db - 100.0, release)
+			fade.tween_callback(_end_release.bind(old))
+	_stop_voices(false)
+
+func _end_release(player: AudioStreamPlayer) -> void:
+	releases.erase(player)
+	player.stop()
+	player.queue_free()
+
+func _stop_voices(include_releases := true) -> void:
+	if include_releases:
+		for player in releases.keys():
+			releases[player].kill()
+			_end_release(player)
 	for fade in fades.values():
 		fade.kill()
 	fades.clear()
@@ -787,7 +959,7 @@ func _stop_voices() -> void:
 		send.stop()
 		send.stream = null
 	sustained_slots.clear()
-	last_vocal_slot = -1
+	pedal_slots.clear()
 
 func _sync_echo_sends() -> void:
 	if not rack.echoing:
@@ -802,7 +974,7 @@ func _sync_echo_sends() -> void:
 
 func _build_instrument_page() -> void:
 	var page := VBoxContainer.new()
-	page.name = "乐器"
+	page.name = "音源"
 	page.add_theme_constant_override("separation", 14)
 	pages.add_child(page)
 	instrument_picker.focus_mode = Control.FOCUS_NONE
@@ -818,12 +990,17 @@ func _build_instrument_page() -> void:
 	instrument_description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	instrument_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	instrument_description.add_theme_constant_override("line_spacing", 6)
-	scroll.add_child(instrument_description)
+	var details := VBoxContainer.new()
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.add_theme_constant_override("separation", 18)
+	scroll.add_child(details)
+	details.add_child(instrument_description)
+
 
 func _build_keys_page() -> void:
 	var page := VBoxContainer.new()
 	page.name = "键盘映射"
-	page.add_theme_constant_override("separation", 23)
+	page.add_theme_constant_override("separation", 12)
 	pages.add_child(page)
 	page.add_child(hint)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -873,18 +1050,21 @@ func _build_keys_page() -> void:
 	_listen(-1)
 
 func _listen(pad: int) -> void:
+	if pad == waiting_key:
+		pad = -1
+	pedal.queue_redraw()
 	toolbar.queue_redraw()
 	queue_redraw()
 	if not practice.steps.is_empty():
 		_update_practice()
 	waiting_key = pad
-	hint.text = "选择按键，再按新键。N 表示数字小键盘。" if pad < 0 else "请按新键，Esc 取消。"
+	hint.text = "多个音可绑定同一个键。按住延音键踩下踏板。" if pad < 0 else "请按新键，再点一次或按 Esc 取消。"
 	for i in key_buttons.size():
 		key_buttons[i].disabled = i < 21 and not active_pads.is_empty() and i not in active_pads
 		key_buttons[i].modulate = Color("#8be3d2") if i == pad else Color.WHITE
 		var label := prefs.key_label(prefs.keys[i])
 		key_buttons[i].text = "…" if i == pad else label
-		key_buttons[i].tooltip_text = OS.get_keycode_string(prefs.keys[i])
+		key_buttons[i].tooltip_text = label
 		key_buttons[i].add_theme_font_size_override("font_size", 12 if label.length() >= 4 else 16)
 
 func _rebind(code: int) -> void:
@@ -894,13 +1074,10 @@ func _rebind(code: int) -> void:
 	if not prefs.valid_key(code):
 		hint.text = "暂不支持此键，请换一个键或按 Esc 取消。"
 		return
-	var other := prefs.keys.find(code)
-	if other >= 0 and other != waiting_key:
-		var action := tr(PITCH_LABELS[other - 21]) if other >= 21 else tr("第 %d 行第 %d 键") % [floori(other / 7.0) + 1, other % 7 + 1]
-		hint.text = tr("%s 已用于%s，请换一个键。") % [prefs.key_label(code), action]
+	if not prefs.bind_key(waiting_key, code):
+		hint.text = "变调和延音需独立键位。"
 		return
 	_release_inputs()
-	prefs.keys[waiting_key] = code
 	_listen(-1)
 	_save()
 
@@ -916,6 +1093,8 @@ func _save() -> void:
 		backdrop.show_error("设置保存失败，请检查存储空间。")
 
 func _layout_gesture(event: InputEvent, slider: HSlider) -> void:
+	if slider == sliders.get("safe_margin"):
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		layout_press_x = event.position.x
 	elif event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
@@ -948,14 +1127,19 @@ func _reset_slider(event: InputEvent) -> bool:
 		var slider: HSlider = sliders[option]
 		if slider.is_visible_in_tree() and slider.get_global_rect().has_point(event.position):
 			_preview_layout(null)
-			slider.value = prefs.OPTIONS[option][3]
+			slider.value = prefs.options[option][3]
+			if option == "safe_margin":
+				drawer_margin = safe_margin
+				slider.position.x = 0
 			return true
 	return false
 
 func _position_drawer(progress: float) -> void:
 	panel_progress = progress
 	var width := drawer.size.x * panel_scale
-	drawer.position.x = width * (progress - 1.0)
+	drawer.position.x = width * (progress - 1.0) + safe_margin * progress
+	if sliders.has("safe_margin"):
+		sliders.safe_margin.position.x = (drawer_margin - safe_margin) * progress / panel_scale
 	for control in toolbar.get_children():
 		if control is TextureButton:
 			var covered := drawer.get_global_rect().intersects(control.get_global_rect())
@@ -972,6 +1156,8 @@ func _toggle_settings() -> void:
 		_listen(-1)
 	_preview_layout(null)
 	panel_open = not panel_open
+	if panel_open:
+		drawer_margin = safe_margin
 	_effect("open" if panel_open else "close")
 	if not panel_open:
 		_save()
@@ -1084,21 +1270,28 @@ func _apply_bank(index: int, loaded: Array[AudioStream]) -> void:
 		push_error("缺少星宇音源 " + Instruments.BANKS[index].id)
 		return
 	_release_inputs()
-	_detach_active_voices()
-	_stop_voices()
+	practice.pending_audio.clear()
+	for flash in pitch_flashes.values():
+		flash.kill()
+	pitch_flashes.clear()
+	for button in pitch_buttons.values():
+		_pitch_ring(1.0, button)
+	_release_bank()
 	pulses.fill(0)
 	key_feedback.fill(0)
 	pad_scales.fill(1.0)
 	samples = loaded
+	pitch_maps.clear()
 	if index != bank:
 		_effect("00001")
-	if index != bank and not practice.steps.is_empty():
+	if index != bank and practice.guiding():
 		practice.stop()
 	bank = index
 	var spec: Dictionary = Instruments.BANKS[bank]
 	rack.select_bank(spec.id)
 	fx_page.refresh()
 	active_pads = Instruments.active_pads(bank)
+	practice.pads = active_pads
 	title_icon.texture = instrument_selector.icons[bank]
 	_fit_title()
 	name_glow.set_shader_parameter("accent", spec.color)
@@ -1111,79 +1304,21 @@ func _apply_bank(index: int, loaded: Array[AudioStream]) -> void:
 	for slot in voices.size():
 		voices[slot].stream = samples[slot >> 1]
 
-func _detach_active_voices() -> void:
-	for slot in voices.size():
-		var voice := voices[slot]
-		if not voice.playing or voice.stream == null:
-			continue
-		var tail := AudioStreamPlayer.new()
-		tail.bus = voice.bus
-		tail.stream = voice.stream
-		tail.pitch_scale = voice.pitch_scale
-		tail.volume_db = voice.volume_db
-		add_child(tail)
-		tail.play(voice.get_playback_position())
-		_remember_tail(tail, tail_voices, _tail_lifetime(tail.stream))
-		var send := sends[slot]
-		if rack.echoing and send.playing and send.stream != null:
-			var tail_send := AudioStreamPlayer.new()
-			tail_send.bus = send.bus
-			tail_send.stream = send.stream
-			tail_send.pitch_scale = send.pitch_scale
-			tail_send.volume_db = send.volume_db
-			add_child(tail_send)
-			tail_send.play(send.get_playback_position())
-			_remember_tail(tail_send, tail_sends, _tail_lifetime(tail_send.stream))
-
-func _tail_lifetime(stream: AudioStream) -> float:
-	if stream is AudioStreamWAV and stream.loop_mode != AudioStreamWAV.LOOP_DISABLED:
-		return 2.5
-	if stream is AudioStreamOggVorbis and stream.loop:
-		return 2.5
-	return 8.0
-
-func _remember_tail(player: AudioStreamPlayer, pool: Array[AudioStreamPlayer], lifetime: float) -> void:
-	pool.append(player)
-	var fade := create_tween()
-	fade.tween_interval(maxf(0.4, lifetime))
-	fade.tween_property(player, "volume_db", -100.0, 0.35)
-	fade.tween_callback(player.queue_free)
-	player.tree_exiting.connect(func():
-		if fade.is_valid():
-			fade.kill())
-	player.finished.connect(func():
-		if fade.is_valid():
-			fade.kill()
-		if is_instance_valid(player):
-			player.queue_free())
-	_prune_tails(pool)
-
-func _prune_tails(pool: Array[AudioStreamPlayer]) -> void:
-	for i in range(pool.size() - 1, -1, -1):
-		if not is_instance_valid(pool[i]):
-			pool.remove_at(i)
-	while pool.size() > 64:
-		var player: AudioStreamPlayer = pool.pop_front()
-		if is_instance_valid(player):
-			player.stop()
-			player.queue_free()
-
-func _stop_tails() -> void:
-	for player in tail_voices:
-		if is_instance_valid(player):
-			player.stop()
-			player.queue_free()
-	tail_voices.clear()
-	for player in tail_sends:
-		if is_instance_valid(player):
-			player.stop()
-			player.queue_free()
-	tail_sends.clear()
-
 func _manual_pitch() -> int:
+	if practice.automatic:
+		return _score_pitch(practice.current_section())
 	return practice.played_pitch if practice.guiding() else transpose
 
-func _set_pitch(value: int) -> void:
+func _set_pitch(value: int, button_step := 0) -> void:
+	var old := _manual_pitch()
+	value = clampi(value, -24, 24)
+	if ready_to_save:
+		_flash_pitch(old, value, button_step)
+	if practice.automatic:
+		var section := practice.current_section()
+		live_pitch = value - (0 if section.get("concert", false) else transpose) - int(section.get("transpose", 0))
+		_refresh_pitch_label()
+		return
 	if practice.guiding():
 		practice.played_pitch = clampi(value, -24, 24)
 		_update_practice()
@@ -1194,17 +1329,24 @@ func _set_pitch(value: int) -> void:
 	_refresh_pitch_label()
 	queue_redraw()
 
+func _score_pitch(section: Dictionary) -> int:
+	var origin := 0 if section.get("concert", false) else transpose
+	return clampi(origin + live_pitch + int(section.get("transpose", 0)), -24, 24)
+
+
 func _refresh_pitch_label() -> void:
-	var effective := _manual_pitch()
-	if practice.automatic:
-		effective = clampi(transpose + int(practice.current_section().get("transpose", 0)), -24, 24)
-	pitch_label.text = _pitch_name(effective)
+	var caption := _pitch_name(_manual_pitch())
+	if pitch_label.text == caption:
+		return
+	pitch_label.text = caption
+	_sync_shadow(pitch_label)
 
 func _pitch_name(value: int) -> String:
 	return "%s%+d" % [NOTES[posmod(value, 12)], floori(value / 12.0)]
 
 func _layout() -> void:
-	var factor := minf(size.x / 960.0, size.y / 540.0)
+	safe_margin = size.x * prefs.values.safe_margin / 100.0
+	var factor := minf((size.x - safe_margin * 2) / 960.0, size.y / 540.0)
 	panel_scale = minf(size.y / SETTINGS_HEIGHT, size.x * 0.44 / (SETTINGS_WIDTH + SETTINGS_INSET))
 	settings_anchor.scale = Vector2.ONE * panel_scale
 	drawer.scale = Vector2.ONE * panel_scale
@@ -1216,6 +1358,7 @@ func _layout() -> void:
 	else:
 		drawer_dirty = true
 	toolbar.scale = Vector2.ONE * factor
+	pedal.queue_redraw()
 	mode_layer.scale = toolbar.scale
 	mode_layer.position = (size - toolbar.size * factor) / 2
 	var layout := prefs.values
@@ -1226,9 +1369,13 @@ func _layout() -> void:
 	var instrument_layout: String = Instruments.BANKS[bank].get("layout", "")
 	if instrument_layout in ["juju", "arataki"]:
 		dx = minf(dx * (1.24 if instrument_layout == "juju" else 1.33), (474 - r) / 3)
-	var margin := 3*dx + r + 6
+	var half_width := (size.x * 0.5 - safe_margin) / factor
+	dx = minf(dx, (half_width - r - 6) / 3)
+	var bottom := 270 + size.y * 0.5 / factor - 6
+	dy = minf(dy, (bottom - 200 - 2*r - badge_space) / 2)
+	var margin := 3*dx + r + 6 + 480 - half_width
 	var middle := Vector2(clampf(480 + layout.x, margin, 960 - margin),
-		clampf(405 + layout.y, 220 + dy + r, 534 - dy - r - badge_space))
+		clampf(405 + layout.y, 200 + dy + r, bottom - dy - r - badge_space))
 	radius = r * factor
 	for pad in active_pads:
 		var column: int = pad % 7
@@ -1290,10 +1437,54 @@ func _toggle_practice() -> void:
 		practice.present(active_pads, bank, transpose)
 	else:
 		practice.stop()
+		_stop_voices()
+		rack.apply(true)
+
+
+func _flash_pitch(previous: int, target: int, button_step: Variant = null) -> void:
+	var delta := target - previous
+	if delta == 0:
+		return
+	var controls := {}
+	if pitch_buttons.has(button_step):
+		controls[button_step] = 1
+	elif target == 0 and practice.current_section().get("pitch_button", 0) == 0:
+		controls[0] = 1
+	else:
+		# Take the shortest legal route, e.g. -10 is an octave down and two semitones up.
+		var octaves := roundi(delta / 12.0)
+		if absi(previous + octaves * 12) > 24:
+			octaves -= signi(octaves)
+		var remainder := delta - octaves * 12
+		if octaves:
+			controls[signi(octaves) * 12] = absi(octaves)
+		if remainder:
+			controls[signi(remainder)] = absi(remainder)
+	for change in controls:
+		var button: BaseButton = pitch_buttons[change]
+		if pitch_flashes.has(change):
+			pitch_flashes[change].kill()
+		var flash := create_tween()
+		pitch_flashes[change] = flash
+		for i in controls[change]:
+			var duration := 0.45 if i == controls[change] - 1 else 0.09
+			flash.tween_method(_pitch_ring.bind(button), 0.0, 1.0, duration)
+		flash.tween_callback(func(): pitch_flashes.erase(change))
+
+
+func _pitch_ring(progress: float, button: BaseButton) -> void:
+	button.modulate = Color(Instruments.BANKS[bank].color).lightened(0.35).lerp(Color.WHITE, minf(1.0, progress * 2))
+	button.set_meta("ring", 1.0 - progress)
+	if not button.is_pressed():
+		button.pivot_offset = button.size / 2
+		button.scale = Vector2.ONE * (1.0 - 0.10 * maxf(0.0, 1.0 - 3.0 * progress))
+	toolbar.queue_redraw()
 
 
 func _preview_step(notes: Array) -> void:
 	for pad in notes:
+		if pad not in active_pads:
+			continue
 		pulses[pad] = 1.0
 		key_feedback[pad] = maxf(key_feedback[pad], 0.4)
 	set_process(true)
@@ -1301,7 +1492,8 @@ func _preview_step(notes: Array) -> void:
 
 func _play_step(notes: Array, duration: float, section: Dictionary) -> void:
 	for pad in notes:
-		_play(pad, duration, section)
+		if pad in active_pads:
+			_play(pad, duration, section)
 
 
 func _position_track() -> void:
@@ -1317,6 +1509,8 @@ func _position_track() -> void:
 
 
 func _update_practice() -> void:
+	if not practice.automatic:
+		live_pitch = 0
 	_refresh_pitch_label()
 	var bpm: float = practice.current_section().get("bpm", practice.tempo.value)
 	if rack.bpm != bpm:
@@ -1363,7 +1557,19 @@ func _update_practice() -> void:
 	queue_redraw()
 
 
+func _draw_pedal_keycap() -> void:
+	if label_mode == LabelMode.KEYS:
+		var scale_px := toolbar.scale.x * get_viewport().get_stretch_transform().get_scale().y
+		var anchor := Vector2(pedal.size.x * 0.5, pedal.size.y + 1)
+		_draw_keycap(pedal, anchor, prefs.key_label(prefs.keys[26]), scale_px)
+
+
 func _draw_header() -> void:
+	for button in pitch_buttons.values():
+		var strength: float = button.get_meta("ring", 0.0)
+		if strength > 0.0:
+			var center: Vector2 = button.position + button.size / 2
+			_draw_pulse(toolbar, center, strength, 22.0, Instruments.BANKS[bank])
 	toolbar.draw_set_transform(Vector2(0, header_shift * 0.78))
 	var gold := Color("#ffeac1")
 	toolbar.draw_line(Vector2(326, 111), Vector2(468, 111), gold, 1.3, true)
@@ -1372,6 +1578,7 @@ func _draw_header() -> void:
 
 	if label_mode == LabelMode.KEYS:
 		var scale_px := toolbar.scale.x * get_viewport().get_stretch_transform().get_scale().y
+		toolbar.draw_set_transform(Vector2.ZERO)
 		var positions := [317, 377, 480, 583, 643]
 		for i in PITCH_STEPS.size():
 			var center := Vector2(positions[i], 182 + header_shift)
@@ -1386,10 +1593,9 @@ func _draw() -> void:
 	var accent: Color = spec.color
 	var echo_ripple: bool = spec.get("echo_ripple", false)
 	# The pressed face is flat, with a brief inverse glyph and a longer ring.
-	var pressed_face := Color("#dcb970") if spec.id in ["harmony", "rhythm"] else accent.lightened(0.12)
-	if spec.id in ["harmony", "rhythm"]:
+	var pressed_face := Color("#dcb970") if spec.id == "rhythm" else accent.lightened(0.12)
+	if spec.id == "rhythm":
 		accent = Color("#c5a05a")
-	var pulse_color := accent.lightened(0.35)
 	_draw_staff(instrument_layout)
 	var flats: Array = spec.get("flats", [])
 	for pad in active_pads:
@@ -1405,7 +1611,7 @@ func _draw() -> void:
 		var blend := smoothstep(0.0, 1.0, key_feedback[pad])
 		var glyph_color := accent.lerp(Color.WHITE, blend)
 		if echo_ripple and strength > 0:
-			_draw_echo_pulse(point, strength)
+			_draw_echo_pulse(self, point, strength, radius)
 		if chord:
 			_draw_chord_key(bounds, Instruments.CHORDS[pad], spec.chord_color, blend)
 		else:
@@ -1428,17 +1634,7 @@ func _draw() -> void:
 				HORIZONTAL_ALIGNMENT_CENTER, 2 * radius, _font_px(radius * (0.36 if instrument_layout == "arataki" else 0.44)), ink)
 		if echo_ripple or strength <= 0:
 			continue
-		if instrument_layout == "vocal":
-			_draw_vocal_wave(point, 1.0 - strength)
-		elif spec.get("sustain_ripple", false):
-			var extent := radius * lerpf(1.08, 1.86, 1.0 - strength)
-			var alpha := smoothstep(0.0, 0.65, strength) * smoothstep(0.0, 0.14, 1.0 - strength)
-			draw_texture_rect(RING, Rect2(point - Vector2.ONE * extent, Vector2.ONE * 2 * extent), false, Color(pulse_color, alpha))
-		else:
-			var extent := radius * (1.5 - 0.5 * strength * strength)
-			var effect_bounds := Rect2(point - Vector2.ONE * extent, Vector2.ONE * 2 * extent)
-			draw_texture_rect(RING, effect_bounds, false, Color(pulse_color, strength))
-
+		_draw_pulse(self, point, strength, radius, spec)
 
 	if label_mode == LabelMode.KEYS:
 		var pixel_scale := get_viewport().get_stretch_transform().get_scale().y
@@ -1446,32 +1642,49 @@ func _draw() -> void:
 			_draw_keycap(self, centers[pad] + Vector2(0, radius * 1.06), prefs.key_label(prefs.keys[pad]), pixel_scale)
 
 
-func _draw_vocal_wave(point: Vector2, phase: float) -> void:
+func _draw_pulse(canvas: Control, point: Vector2, strength: float, extent_base: float, spec: Dictionary) -> void:
+	var accent: Color = Color("#c5a05a") if spec.id == "rhythm" else spec.color
+	var pulse_color := accent.lightened(0.35)
+	if spec.get("echo_ripple", false):
+		_draw_echo_pulse(canvas, point, strength, extent_base)
+	elif spec.get("layout", "") == "vocal":
+		_draw_vocal_wave(canvas, point, 1.0 - strength, extent_base)
+	elif spec.get("sustain_ripple", false):
+		var extent := extent_base * lerpf(1.08, 1.86, 1.0 - strength)
+		var alpha := smoothstep(0.0, 0.65, strength) * smoothstep(0.0, 0.14, 1.0 - strength)
+		canvas.draw_texture_rect(RING, Rect2(point - Vector2.ONE * extent, Vector2.ONE * 2 * extent), false, Color(pulse_color, alpha))
+	else:
+		var extent := extent_base * (1.5 - 0.5 * strength * strength)
+		var effect_bounds := Rect2(point - Vector2.ONE * extent, Vector2.ONE * 2 * extent)
+		canvas.draw_texture_rect(RING, effect_bounds, false, Color(pulse_color, strength))
+
+
+func _draw_vocal_wave(canvas: Control, point: Vector2, phase: float, extent_base: float) -> void:
 	# Stagger the crests so the first ring dissolves as the second spreads.
 	for i in 2:
 		var t := (phase - i * 0.17) / 0.83
 		if t <= 0.0 or t >= 1.0:
 			continue
 		var alpha := smoothstep(0.0, 0.1, t) * pow(1.0 - t, 1.35)
-		var extent := radius * (0.96 + 1.12 * t * (2.0 - t))
-		draw_arc(point, extent, 0, TAU, 80, Color(0.16, 0.68, 1, 0.32 * alpha), radius * 0.23, true)
-		draw_arc(point, extent, 0, TAU, 80, Color(0.78, 0.98, 1, alpha), radius * 0.055, true)
-		draw_arc(point, extent - radius * 0.085, -2.6 + t, -0.6 + t, 32, Color(1, 1, 1, alpha), 1.0, true)
+		var extent := extent_base * (0.96 + 1.12 * t * (2.0 - t))
+		canvas.draw_arc(point, extent, 0, TAU, 80, Color(0.16, 0.68, 1, 0.32 * alpha), extent_base * 0.23, true)
+		canvas.draw_arc(point, extent, 0, TAU, 80, Color(0.78, 0.98, 1, alpha), extent_base * 0.055, true)
+		canvas.draw_arc(point, extent - extent_base * 0.085, -2.6 + t, -0.6 + t, 32, Color(1, 1, 1, alpha), 1.0, true)
 	var glow := sin(PI * phase)
-	var pos := point + radius * Vector2(0.45 + 0.25 * glow, -0.94 - phase * 1.28)
+	var pos := point + extent_base * Vector2(0.45 + 0.25 * glow, -0.94 - phase * 1.28)
 	for i in 3:
-		var spark := pos + Vector2.from_angle(i * 2.1 + phase) * radius * (0.38 + phase * 0.18)
-		draw_circle(spark, radius * 0.085, Color(0.34, 0.78, 1, 0.45 * glow), true, -1, true)
-		draw_circle(spark, radius * 0.036, Color(0.94, 1, 1, glow), true, -1, true)
+		var spark := pos + Vector2.from_angle(i * 2.1 + phase) * extent_base * (0.38 + phase * 0.18)
+		canvas.draw_circle(spark, extent_base * 0.085, Color(0.34, 0.78, 1, 0.45 * glow), true, -1, true)
+		canvas.draw_circle(spark, extent_base * 0.036, Color(0.94, 1, 1, glow), true, -1, true)
 	# Solid tilted notehead and an open, swept flag.
 	var note := preload("res://art/vocal_note.svg")
-	var extent := radius * (0.46 + glow * 0.16)
-	draw_set_transform(pos, -0.12 + 0.24 * phase)
+	var extent := extent_base * (0.46 + glow * 0.16)
+	canvas.draw_set_transform(pos, -0.12 + 0.24 * phase)
 	for layer in [1.32, 1.14, 1.0]:
 		var side: float = extent * layer
 		var tint := Color(0.25, 0.73, 1.0, glow * 0.32) if layer > 1 else Color(0.94, 1, 1, glow)
-		draw_texture_rect(note, Rect2(-Vector2.ONE * side * 0.5, Vector2.ONE * side), false, tint)
-	draw_set_transform(Vector2.ZERO)
+		canvas.draw_texture_rect(note, Rect2(-Vector2.ONE * side * 0.5, Vector2.ONE * side), false, tint)
+	canvas.draw_set_transform(Vector2.ZERO)
 
 
 func _draw_keycap(target: Control, point: Vector2, caption: String, pixel_scale: float) -> void:
@@ -1506,39 +1719,33 @@ func _draw_chord_key(bounds: Rect2, caption: String, tint: Color, blend: float) 
 		HORIZONTAL_ALIGNMENT_CENTER, 2 * r, _font_px(r * 0.38), Color("#eef4ff").lerp(Color.WHITE, blend))
 
 
-func _draw_echo_pulse(point: Vector2, strength: float) -> void:
+func _draw_echo_pulse(canvas: Control, point: Vector2, strength: float, extent_base: float) -> void:
 	# The luminous rim sits at 70/96 of the texture radius.
 	var progress := 1.0 - strength
-	var rim := radius * (0.94 + 0.56 * (1.0 - strength * strength))
+	var rim := extent_base * (0.94 + 0.56 * (1.0 - strength * strength))
 	var extent := rim * 96.0 / 70.0
 	var opacity := smoothstep(0.0, 0.66, strength) * smoothstep(0.0, 0.18, progress)
-	draw_set_transform(point, progress * 0.28)
-	draw_texture_rect(ECHO_RING, Rect2(-Vector2.ONE * extent, Vector2.ONE * extent * 2.0), false, Color(1, 1, 1, opacity))
-	draw_set_transform(Vector2.ZERO)
+	canvas.draw_set_transform(point, progress * 0.28)
+	canvas.draw_texture_rect(ECHO_RING, Rect2(-Vector2.ONE * extent, Vector2.ONE * extent * 2.0), false, Color(1, 1, 1, opacity))
+	canvas.draw_set_transform(Vector2.ZERO)
 
 
 func _play(pad: int, auto_duration := -1.0, section := {}) -> void:
 	var automatic := auto_duration >= 0.0
 	var spec: Dictionary = Instruments.BANKS[bank]
-	var sample := samples[pad]
-	var semitones := _manual_pitch()
-	if automatic:
-		semitones = clampi(transpose + int(section.get("transpose", 0)), -24, 24)
-	var pitch := pow(2.0, semitones / 12.0)
+	var semitones := _score_pitch(section) if automatic else _manual_pitch()
+	if not pitch_maps.has(semitones):
+		pitch_maps[semitones] = Instruments.pitch_map(bank, semitones)
+	var selection: Vector2i = pitch_maps[semitones][pad]
+	var sample := samples[selection.x]
+	var pitch := pow(2.0, selection.y / 12.0)
 	var level: float = LEVEL + spec.get("gain_db", 0.0) + linear_to_db(section.get("volume", 100) / 100.0)
 	if delay_ms > 0 and not automatic:
 		var generation := input_generation
 		await get_tree().create_timer(delay_ms / 1000.0).timeout
 		if generation != input_generation:
 			return
-	# Manual singing follows the newest key. Keep simultaneous score notes intact.
-	var solo: bool = spec.get("monophonic", false) and not automatic
-	if solo and last_vocal_slot >= 0 and voices[last_vocal_slot].playing:
-		sustained_slots.erase(last_vocal_slot >> 1)
-		_fade_voice(last_vocal_slot, 0.065)
 	var slot := _strike(pad, sample, pitch, level)
-	if solo:
-		last_vocal_slot = slot
 	sustained_slots[pad] = slot
 	if automatic:
 		_release_sustain(pad, auto_duration)
@@ -1554,7 +1761,19 @@ func _release_sustain(pad: int, wait := 0.0) -> void:
 	var spec: Dictionary = Instruments.BANKS[bank]
 	var attack: float = spec.get("attack_seconds", 0.035)
 	var delay := maxf(wait, attack - voices[slot].get_playback_position())
-	_fade_voice(slot, samples[pad].get_meta("release_seconds"), delay, true)
+	if delay <= 0.0:
+		_finish_note(slot)
+		return
+	var gate := create_tween()
+	fades[slot] = gate
+	gate.tween_callback(_finish_note.bind(slot)).set_delay(delay)
+
+func _finish_note(slot: int) -> void:
+	fades.erase(slot)
+	if pedal.button_pressed:
+		pedal_slots[slot] = true
+	elif voices[slot].playing:
+		_fade_voice(slot, voices[slot].stream.get_meta("release_seconds"), 0.0, true)
 
 
 func _fade_voice(slot: int, duration: float, wait := 0.0, sf_envelope := false) -> void:
@@ -1578,6 +1797,7 @@ func _voice_gain(db: float, slot: int) -> void:
 		sends[slot].volume_db = db
 
 func _stop_slot(slot: int) -> void:
+	fades.erase(slot)
 	voices[slot].stop()
 	sends[slot].stop()
 
@@ -1586,6 +1806,8 @@ func _strike(pad: int, sample: AudioStream, pitch: float, level: float) -> int:
 	var slot := pad * 2 + alternate[pad]
 	var other := pad * 2 + 1 - alternate[pad]
 	alternate[pad] = 1 - alternate[pad]
+	pedal_slots.erase(slot)
+	pedal_slots.erase(other)
 	if fades.has(slot):
 		fades[slot].kill()
 		fades.erase(slot)
@@ -1600,11 +1822,11 @@ func _strike(pad: int, sample: AudioStream, pitch: float, level: float) -> int:
 		send.pitch_scale = pitch
 		send.volume_db = level
 		send.play()
-	if voices[other].playing:
+	if voices[other].playing or fades.has(other):
 		_fade_voice(other, 0.018)
 	return slot
 
-func _assign(source: String, pad: int) -> void:
+func _assign(source: String, pad: int, allow_strike := true) -> void:
 	var previous := int(owners.get(source, -1))
 	if previous == pad:
 		return
@@ -1616,10 +1838,13 @@ func _assign(source: String, pad: int) -> void:
 	if pad >= 0:
 		owners[source] = pad
 		held[pad] += 1
+		if held[pad] > 1:
+			return
 		pulses[pad] = 1.0
 		key_feedback[pad] = maxf(key_feedback[pad], 0.4)
 		_play(pad, -1.0, {} if practice.automatic else practice.current_section())
-		practice.strike(pad)
+		if allow_strike:
+			practice.strike(pad)
 	_update_count()
 	set_process(true)
 
@@ -1640,7 +1865,7 @@ func _clear_pad_hover() -> void:
 
 func _refresh_pad_hover() -> void:
 	var pad := -1
-	if mouse_point.is_finite() and not practice.visible and not instrument_selector.visible and not about.visible and not backdrop.picker.visible and not backdrop.warning.visible:
+	if not OS.has_feature("mobile") and mouse_point.is_finite() and not practice.visible and not instrument_selector.visible and not about.visible and not backdrop.picker.visible and not backdrop.warning.visible:
 		if not _over_control(mouse_point):
 			pad = _pad_at(mouse_point)
 	if pad != hovered_pad:
@@ -1664,7 +1889,8 @@ func _pointer(source: String, point: Vector2, pressed: bool, dragging := false) 
 	if not dragging:
 		active_pointers[source] = true
 	if performance_lock.button_pressed and not dragging and interface_alpha == 0.0:
-		if point.y < mode_layer.position.y + 200 * toolbar.scale.y:
+		var restore_bottom := minf(size.y * 0.16, mode_layer.position.y + 86 * toolbar.scale.y)
+		if point.x >= size.x * 0.75 and point.y < restore_bottom and _pad_at(point) == -1:
 			_show_restore()
 	if _over_control(point):
 		if not dragging:
@@ -1673,9 +1899,25 @@ func _pointer(source: String, point: Vector2, pressed: bool, dragging := false) 
 			_assign(source, -1)
 		return
 	if not control_pointers.has(source):
-		_assign(source, _pad_at(point))
+		var pad := _pad_at(point)
+		_assign(source, pad)
 
 func _input(event: InputEvent) -> void:
+	if confirmation.visible:
+		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			confirmation.hide()
+			get_viewport().set_input_as_handled()
+		return
+	if pedal_held and event is InputEventKey and not event.pressed:
+		if (event.physical_keycode if event.physical_keycode else event.keycode) == prefs.keys[26]:
+			pedal_held = false
+			pedal.button_pressed = pedal_latched
+	if (panel_open or practice.visible) and get_tree().has_group("choice_overlay"):
+		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			for choice in [practice.markers, language_picker, instrument_picker, fx_page.scenes, fx_page.local, fx_page.sync]:
+				choice.close()
+			get_viewport().set_input_as_handled()
+		return
 	if practice.visible:
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and not practice.picker.visible:
 			practice.dismiss()
@@ -1701,8 +1943,8 @@ func _input(event: InputEvent) -> void:
 		return
 	if backdrop.picker.visible or backdrop.warning.visible:
 		return
-	if panel_open and event is InputEventKey and event.pressed and not event.echo:
-		if waiting_key >= 0:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if panel_open and waiting_key >= 0:
 			_rebind(event.physical_keycode if event.physical_keycode else event.keycode)
 			get_viewport().set_input_as_handled()
 			return
@@ -1717,16 +1959,23 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey:
 		var code: int = event.physical_keycode if event.physical_keycode else event.keycode
-		var pad := prefs.keys.find(code)
-		if pad >= 21:
+		var pad := prefs.keys.find(code, 21)
+		if pad == 26:
+			get_viewport().set_input_as_handled()
+			if not event.echo:
+				pedal_held = event.pressed
+				pedal.button_pressed = pedal_latched or pedal_held
+		elif pad >= 21:
 			get_viewport().set_input_as_handled()
 			if event.pressed and not event.echo:
 				var change: int = PITCH_STEPS[pad - 21]
-				_set_pitch(0 if change == 0 else _manual_pitch() + change)
-		elif pad in active_pads:
-			get_viewport().set_input_as_handled()
-			if not event.echo:
-				_assign("key%d" % code, pad if event.pressed else -1)
+				_set_pitch(0 if change == 0 else _manual_pitch() + change, change)
+		elif not event.echo:
+			var start_step := practice.position_in_score
+			for note in prefs.pads_for(code):
+				if note in active_pads:
+					get_viewport().set_input_as_handled()
+					_assign("key%d:%d" % [code, note], note if event.pressed else -1, practice.position_in_score == start_step)
 	elif event is InputEventScreenTouch:
 		_pointer("touch%d" % event.index, event.position, event.pressed and not event.canceled)
 	elif event is InputEventScreenDrag:
@@ -1736,22 +1985,34 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
 		_pointer("mouse", event.position, true, true)
 
+func _quit_game() -> void:
+	if quitting:
+		return
+	quitting = true
+	_save()
+	set_process_input(false)
+	practice.set_process(false)
+	loading_serial += 1
+	input_generation += 1
+	effects.stop()
+	_stop_voices()
+	# The audio thread releases playback references on subsequent mix cycles.
+	await get_tree().create_timer(0.15).timeout
+	get_tree().quit()
+
 func _notification(what: int) -> void:
 	if staged_start and not ready_to_save:
 		return
-	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_quit_game()
+		return
+	if what == NOTIFICATION_APPLICATION_PAUSED:
 		if ready_to_save and not save_timer.is_stopped():
 			_save()
 	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED]:
-		if practice.automatic and not practice.paused and practice.position_in_score < practice.steps.size():
-			practice.toggle_pause()
 		_clear_pad_hover()
 		_preview_layout(null)
 		_release_inputs()
-		_stop_voices()
-		_stop_tails()
-		if not rack.bank_id.is_empty():
-			rack.apply(true)
 
 func _process(delta: float) -> void:
 	var active := false
@@ -1771,4 +2032,5 @@ func _process(delta: float) -> void:
 		pad_scales[pad] = move_toward(pad_scales[pad], target, delta * (2.4 if pressed else 1.15))
 		active = active or pulses[pad] > 0 or not is_equal_approx(pad_scales[pad], target)
 	queue_redraw()
+	name_glow.set_shader_parameter("clock", Time.get_ticks_msec() * 0.001)
 	set_process(active)

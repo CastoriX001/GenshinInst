@@ -3,6 +3,8 @@ extends Control
 const Instruments = preload("res://src/performance/instruments.gd")
 const FONT := preload("res://zh-cn.ttf")
 const CLEFS := preload("res://art/clefs.svg")
+# Batch heads, stems and ledger lines through a single small texture.
+const GLYPHS := preload("res://art/score_marks.svg")
 const GOLD := Color("#ffda79")
 const SHADOW := Color("#163651")
 const PAPER := Color("#fff9eb")
@@ -15,6 +17,7 @@ var bank := 0
 var staff_lines: Array[PackedVector2Array] = []
 var staff_shadows: Array[PackedColorArray] = []
 var staff_papers: Array[PackedColorArray] = []
+var missing_pitches := []
 var step_pitches: Array = []
 var cache_bank := -1
 var cache_steps: Array = []
@@ -85,6 +88,10 @@ func _draw() -> void:
 			draw_rect(Rect2(x - 4, CENTER - 3, 8, 3), ink)
 			continue
 		var pitches: Dictionary = step_pitches[i]
+		if not missing_pitches[i].is_empty():
+			_draw_notes(x, missing_pitches[i], Color("#9ed5ff", ink.a * 0.56), false, 0.0)
+		if pitches.is_empty():
+			continue
 		_draw_notes(x, pitches, Color(SHADOW, ink.a * 0.72), percussion, 1.4)
 		_draw_notes(x, pitches, ink, percussion, 0.0)
 	var progress := clampf(scroll / count, 0.0, 1.0)
@@ -97,27 +104,33 @@ func _ensure_step_cache() -> void:
 	cache_bank = bank
 	cache_steps = lesson.steps
 	step_pitches.clear()
+	missing_pitches.clear()
 	var spec: Dictionary = Instruments.BANKS[bank]
 	var percussion := spec.has("hits")
 	var flats: Array = spec.get("flats", [])
 	var pads := Instruments.active_pads(bank)
 	for notes in lesson.steps:
 		var pitches := {}
+		var missing := {}
 		for pad in notes:
-			if percussion:
+			if pad not in pads:
+				missing[(2 - floori(pad / 7.0)) * 7 + pad % 7] = false
+			elif percussion:
 				pitches[8 + pads.find(pad)] = false
 			elif spec.get("layout", "") == "chords" and pad < 7:
 				for degree in Instruments.CHORD_DEGREES[pad]:
 					pitches[7 + degree] = false
 			else:
 				pitches[(2 - floori(pad / 7.0)) * 7 + pad % 7] = pad in flats
+		pitches.sort()
+		missing.sort()
 		step_pitches.append(pitches)
+		missing_pitches.append(missing)
 
 
 func _draw_notes(x: float, pitches: Dictionary, ink: Color, percussion: bool, lift: float) -> void:
 	# B4 is the middle line. Adjacent chord tones occupy opposite sides of the stem.
 	var degrees := pitches.keys()
-	degrees.sort()
 	var baseline := CENTER + lift
 	var highest := baseline + (13 - int(degrees.back())) * HALF_LINE
 	var lowest := baseline + (13 - int(degrees.front())) * HALF_LINE
@@ -125,10 +138,11 @@ func _draw_notes(x: float, pitches: Dictionary, ink: Color, percussion: bool, li
 		for n in range(6, 15, 2):
 			var y: float = baseline + direction * n * HALF_LINE
 			if (direction > 0 and y <= lowest + 0.1) or (direction < 0 and y >= highest - 0.1):
-				draw_line(Vector2(x - 7, y), Vector2(x + 7, y), ink, 1, true)
+				draw_texture_rect_region(GLYPHS, Rect2(x - 7, y - 1, 14, 2), Rect2(52, 2, 8, 8), ink)
 	var up := highest + lowest >= baseline * 2
 	var stem := x + (3.6 if up else -3.6)
-	draw_line(Vector2(stem, highest - (17 if up else 0)), Vector2(stem, lowest + (0 if up else 17)), ink, 1.4 + lift * 0.45, true)
+	var width := 2.6 + lift * 0.45
+	draw_texture_rect_region(GLYPHS, Rect2(stem - width/2, highest - (17 if up else 0), width, lowest - highest + 17), Rect2(52, 14, 8, 8), ink)
 	var previous := -10
 	var shifted := false
 	for degree in degrees:
@@ -140,9 +154,7 @@ func _draw_notes(x: float, pitches: Dictionary, ink: Color, percussion: bool, li
 		if pitches[degree]:
 			draw_string(FONT, pos + Vector2(-13, 3), "♭", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
 		if percussion:
-			draw_line(pos - Vector2(3, 3), pos + Vector2(3, 3), ink, 2, true)
-			draw_line(pos - Vector2(3, -3), pos + Vector2(3, -3), ink, 2, true)
+			draw_texture_rect_region(GLYPHS, Rect2(pos - Vector2.ONE * 5, Vector2.ONE * 10), Rect2(0, 44, 40, 40), ink)
 		else:
-			draw_set_transform(pos, -0.32, Vector2(1.36, 1))
-			draw_circle(Vector2.ZERO, 3.1 + lift * 0.32, ink, true, -1, true)
-			draw_set_transform(Vector2.ZERO)
+			var half := Vector2(5.0, 4.0) * (1.0 + lift * 0.105)
+			draw_texture_rect_region(GLYPHS, Rect2(pos - half, half * 2), Rect2(0, 0, 50, 40), ink)

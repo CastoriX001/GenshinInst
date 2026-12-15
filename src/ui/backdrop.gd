@@ -7,10 +7,19 @@ const MAX_FILE_BYTES := 32 * 1024 * 1024
 const MAX_PIXELS := 24_000_000
 const MAX_HEADER_BYTES := 1024 * 1024
 var picture: ImageTexture
+var photo_path := "user://picked-background.png"
+var waiting := false
+var poll_delay := 0.0
+var waited := 0.0
 var picker := FileDialog.new()
 var warning := AcceptDialog.new()
 
 func _ready() -> void:
+	if OS.get_name() == "iOS":
+		var documents := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+		if not documents.is_empty() and FileAccess.file_exists(documents.path_join(".photo-ready")):
+			photo_path = documents.path_join("picked-background.png")
+	set_process(false)
 	mouse_filter = MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	picker.access = FileDialog.ACCESS_FILESYSTEM
@@ -27,7 +36,49 @@ func _ready() -> void:
 			picture = ImageTexture.create_from_image(image)
 
 func choose() -> void:
+	if OS.has_feature("mobile"):
+		if waiting:
+			return
+		for suffix in ["", ".cancel", ".error"]:
+			_remove_temp(photo_path + suffix)
+		var folder := ProjectSettings.globalize_path(photo_path).get_base_dir()
+		if FileAccess.file_exists(folder.path_join(".photo-ready")):
+			var request := FileAccess.open(folder.path_join(".photo-request"), FileAccess.WRITE)
+			if request:
+				request.close()
+				_wait_for_photo()
+				return
 	picker.popup_centered_ratio(0.8)
+
+
+func _wait_for_photo() -> void:
+	waiting = true
+	waited = 0.0
+	poll_delay = 0.0
+	set_process(true)
+
+
+func _process(delta: float) -> void:
+	poll_delay -= delta
+	if poll_delay > 0:
+		return
+	poll_delay = 0.15
+	waited += poll_delay
+	if waited > 300:
+		waiting = false
+		set_process(false)
+		return
+	for suffix in ["", ".cancel", ".error"]:
+		if not FileAccess.file_exists(photo_path + suffix):
+			continue
+		waiting = false
+		set_process(false)
+		if suffix.is_empty():
+			import_picture(photo_path)
+		elif suffix == ".error":
+			show_error("无法读取图片，请选择 PNG、JPEG 或 WebP。")
+		_remove_temp(photo_path + suffix)
+		return
 
 func import_picture(path: String) -> void:
 	var problem := _image_problem(path)
@@ -95,7 +146,7 @@ func _image_dimensions(data: PackedByteArray) -> Vector2i:
 			var length := (data[p + 2] << 8) | data[p + 3]
 			if length < 2 or p + 2 + length > data.size():
 				break
-			if marker in [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, \
+			if length >= 7 and marker in [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, \
 					0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF]:
 				return Vector2i((data[p + 7] << 8) | data[p + 8],
 					(data[p + 5] << 8) | data[p + 6])
@@ -143,6 +194,8 @@ func _draw() -> void:
 	var extent := texture.get_size()
 	extent *= maxf(size.x / extent.x, size.y / extent.y)
 	draw_texture_rect(texture, Rect2((size - extent) / 2, extent), false)
+	if picture:
+		return
 	var corners := PackedVector2Array([Vector2.ZERO, Vector2(size.x, 0), size, Vector2(0, size.y)])
 	var shade := Color("#0d20359c")
 	draw_polygon(corners, PackedColorArray([Color.TRANSPARENT, Color.TRANSPARENT, shade, shade]))

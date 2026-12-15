@@ -57,11 +57,11 @@ func _ready() -> void:
 		var file := "vocal.svg" if spec.id == "vocal" else "%s.png" % spec.id
 		icons.append(load("res://art/instrument_icons/" + file) as Texture2D)
 
-	var heading := _label("选择乐器", 25, CREAM, Rect2(56, 32, 180, 40))
+	var heading := _label("选择音源", 25, CREAM, Rect2(56, 32, 180, 40))
 	stage.add_child(heading)
 	_icon(preload("res://art/close.svg"), Vector2(890, 49), "返回演奏（Esc）", dismiss)
-	_icon(ARROW, Vector2(85, 168), "上一件乐器（Q）", step.bind(-1))
-	_icon(ARROW, Vector2(875, 168), "下一件乐器（E）", step.bind(1)).flip_h = true
+	_icon(ARROW, Vector2(85, 168), "上一个音源（Q）", step.bind(-1))
+	_icon(ARROW, Vector2(875, 168), "下一个音源（E）", step.bind(1)).flip_h = true
 
 	description_panel.position = Vector2(163, 325)
 	description_panel.size = Vector2(634, 114)
@@ -74,7 +74,7 @@ func _ready() -> void:
 	description.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	description_panel.add_child(description)
 
-	confirm_button.text = "使用乐器"
+	confirm_button.text = "使用音源"
 	confirm_button.position = Vector2(379, 452)
 	confirm_button.size = Vector2(202, 42)
 	confirm_button.focus_mode = FOCUS_NONE
@@ -89,7 +89,7 @@ func _ready() -> void:
 	stage.add_child(confirm_button)
 	var hint_text := "左右滑动"
 	if not OS.has_feature("mobile"):
-		hint_text += "   ·   Q / E 切换"
+		hint_text += "   ·   Q / E 切换   ·   空格确认"
 	var hint := _label(hint_text, 13, MUTED, Rect2(300, 500, 360, 22))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	stage.add_child(hint)
@@ -187,7 +187,10 @@ func handle_key(event: InputEventKey) -> void:
 			step(-1)
 		KEY_E, KEY_RIGHT:
 			step(1)
-		KEY_ENTER, KEY_KP_ENTER:
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			if not dragged and spin and spin.is_running():
+				spin.kill()
+				_settle()
 			_confirm()
 		KEY_ESCAPE:
 			dismiss()

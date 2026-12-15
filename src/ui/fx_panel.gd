@@ -1,19 +1,20 @@
 extends VBoxContainer
 
 signal edited
+const Choice = preload("res://src/ui/glass_choice.gd")
 const Rack = preload("res://src/performance/performance_fx.gd")
 var rack: Rack
 var group := 0
 var master := Button.new()
-var scenes := OptionButton.new()
+var scenes := Choice.new()
 var save := Button.new()
 var tabs := TabBar.new()
 var enabled := Button.new()
-var local := OptionButton.new()
+var local := Choice.new()
 var sections: Array[VBoxContainer] = []
-var controls := [[],[],[]]
-var readings := [[],[],[]]
-var sync := OptionButton.new()
+var controls := [[],[],[],[]]
+var readings := [[],[],[],[]]
+var sync := Choice.new()
 var tempo := Label.new()
 var cap_note: Label
 var notice := Timer.new()
@@ -30,9 +31,7 @@ func _button(parent: Control, b: Button, caption: String, width := 0) -> void:
 	if width == 0:
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
 	b.add_theme_font_size_override("font_size",16)
-	if b is OptionButton:
-		b.fit_to_longest_item = false
-	else:
+	if not b is Choice:
 		b.text = caption
 	parent.add_child(b)
 
@@ -67,7 +66,7 @@ func build(model: Rack) -> void:
 	notice.one_shot = true
 	add_child(notice)
 	notice.timeout.connect(func(): save.text = "保存")
-	save.tooltip_text = "保存到当前乐器的「我的预设」"
+	save.tooltip_text = "保存到全局「我的预设」"
 	save.pressed.connect(func():
 		rack.config.set_value("fx_user",rack.bank_id,rack.state.duplicate(true))
 		_changed()
@@ -79,8 +78,8 @@ func build(model: Rack) -> void:
 	for state in ["tab_selected", "tab_unselected", "tab_hovered"]:
 		var tab := StyleBoxFlat.new()
 		tab.bg_color = Color.TRANSPARENT
-		tab.content_margin_left = 27
-		tab.content_margin_right = 27
+		tab.content_margin_left = 13
+		tab.content_margin_right = 13
 		tab.content_margin_top = 5
 		tab.content_margin_bottom = 8
 		tab.border_width_bottom = 2 if state == "tab_selected" else 1
@@ -105,7 +104,7 @@ func build(model: Rack) -> void:
 	local.item_selected.connect(func(index):
 		rack.choose_local(group,index)
 		_changed())
-	for i in 3:
+	for i in Rack.GROUPS.size():
 		var section := VBoxContainer.new()
 		section.add_theme_constant_override("separation",9)
 		sections.append(section)
@@ -208,7 +207,7 @@ func refresh() -> void:
 	local.add_item(tr("自定义"))
 	local.set_item_disabled(local.item_count-1,true)
 	local.select(s.local[group] if s.local[group] >= 0 else local.item_count-1)
-	for i in 3:
+	for i in Rack.GROUPS.size():
 		tabs.set_tab_title(i, ("• " if s.on[i] else "") + tr(Rack.GROUPS[i]))
 		sections[i].visible = i == group
 	_update_readings()
@@ -219,7 +218,7 @@ func _update_readings() -> void:
 		var spec: Array = Rack.FIELDS[group][j]
 		var value: float = s.values[group][j]
 		controls[group][j].set_value_no_signal(value)
-		readings[group][j].text = ("+" if group == 2 and value > 0 else "") + String.num(value,0 if spec[3] == 1 else 1) + spec[4]
+		readings[group][j].text = ("+" if group == 2 and value > 0 else "") + String.num(value,0 if spec[3] >= 1 else 1) + spec[4]
 	if group == 1:
 		cap_note.visible = rack.interval() > 1500
 		controls[1][1].set_block_signals(true)

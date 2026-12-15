@@ -2,7 +2,7 @@ extends ColorRect
 
 signal outside_pressed
 
-const LOGO := preload("res://art/key0.svg")
+const LOGO := preload("res://art/APP_ICON.svg")
 var card := PanelContainer.new()
 var motion: Tween
 var closing := false
@@ -10,6 +10,9 @@ var closing := false
 const Styles = preload("res://src/ui/drawer_theme.gd")
 const INK := Color("#f1f6f3")
 const TEAL := Color("#ffe4a8")
+const COPY := "res://ABOUT-V2.0.2-游戏内原文.md"
+var body := VBoxContainer.new()
+var language := ""
 var scroll := ScrollContainer.new()
 
 func _ready() -> void:
@@ -42,7 +45,7 @@ func _ready() -> void:
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
-	header.add_child(_text("v" + str(ProjectSettings.get_setting("application/config/version")), 15, TEAL))
+	header.add_child(_text("V" + str(ProjectSettings.get_setting("application/config/version")), 15, TEAL))
 	var close := TextureButton.new()
 	close.texture_normal = preload("res://art/close.svg")
 	close.ignore_texture_size = true
@@ -57,61 +60,48 @@ func _ready() -> void:
 	stack.add_child(scroll)
 	scroll.custom_minimum_size = Vector2(544, 300)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	var body := VBoxContainer.new()
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 9)
+	body.add_theme_constant_override("separation", 10)
 	scroll.add_child(body)
-	body.add_child(_text("关于 GenshinInst", 18, TEAL))
-	var author := HBoxContainer.new()
-	author.add_theme_constant_override("separation", 5)
-	body.add_child(author)
-	author.add_child(_text("GenshinInst 是由 Bilibili", 16, INK))
-	_link_button(author, "@西贝咕咕咕", "https://space.bilibili.com/323632218", true)
-	author.add_child(_text("开发的玩家二次创作项目，", 16, INK))
-	_paragraph(body, "灵感源自《原神》中的乐器演奏玩法。")
-	_paragraph(body, "本项目为非官方作品，与米哈游（miHoYo / HoYoverse）不存在官方关联。")
-	_paragraph(body, "如果你喜欢 GenshinInst，也一定不要错过《原神》中的精彩世界！")
-	_paragraph(body, "本项目源代码采用 GNU General Public License v3.0（GPLv3）开源许可协议，并同步发布于以下平台：")
-	_link(body, "GitHub", "CastoriX001/GenshinInst", "https://github.com/CastoriX001/GenshinInst")
-	_link(body, "Gitee", "SibeiLinmu/genshin-inst", "https://gitee.com/SibeiLinmu/genshin-inst")
-	var first_sample := load(preload("res://src/performance/instruments.gd").sample_path(0, 0))
-	if first_sample and first_sample.get_meta("demo_tone", false):
-		_paragraph(body, "当前使用本地合成的测试音。可按 README 的说明安装下方介绍的星宇音源。")
-	_section(body, "演奏音源", "本项目内全部 10 件乐器及沃雅妮莎人声的演奏音源均来自星宇（StarryCosmosPiano）制作与维护的 Genshin Impact Instrument SoundFont 项目。")
-	_paragraph(body, "特别感谢星宇在音源制作、整理与维护方面的贡献！")
-	_link(body, "音源项目仓库", "Genshin-Impact-Instrument-SoundFont", "https://github.com/StarryCosmosPiano/Genshin-Impact-Instrument-SoundFont")
-	_section(body, "素材来源与版权声明", "本项目使用的乐器图标、游戏介绍文字及原始音频来自《原神》（miHoYo / HoYoverse）。")
-	_paragraph(body, "完整版的界面音效由开发者 @西贝咕咕咕 在《原神》中自行录制。界面字体为 SDK_SC_Web Heavy，默认背景取自《原神》官网。")
-	_paragraph(body, "特别感谢以下社区项目在游戏素材整理与数据共享方面的贡献！")
-	_credit(body, "Enka Network", "https://enka.network/", "部分乐器图标及沃雅妮莎的天赋图标。")
-	_credit(body, "Yatta 原神数据库", "https://gi.yatta.moe/", "部分乐器图标、乐器中文介绍及沃雅妮莎的天赋说明。")
-	_paragraph(body, "相关图像、文字、音频及表演等内容的权利均归各自权利人所有。")
-	_paragraph(body, "本项目的 GPLv3 开源许可仅适用于受该许可约束的源代码，不涵盖上述第三方素材及其相关权利。")
-	_section(body, "反馈与建议", "如果你在使用过程中遇到任何问题，或有新的功能建议，欢迎通过 Bilibili 评论区或私信与我联系。")
-	_paragraph(body, "如相关内容涉及版权或其他权利问题，请及时联系开发者，我将尽快核实并妥善处理。")
-	_paragraph(body, "感谢每一位使用、支持与关注 GenshinInst 的玩家。")
-	_paragraph(body, "愿音乐伴随你的每一段旅程。")
 	var link := _button("前往《原神》官方网站", func(): OS.shell_open("https://ys.mihoyo.com/"))
 	link.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	stack.add_child(link)
 
-func _credit(body: VBoxContainer, caption: String, url: String, description: String) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	body.add_child(row)
-	_link_button(row, caption, url, true)
-	row.get_child(0).size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var detail := _text(description, 15, INK)
-	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	row.add_child(detail)
-
-func _link(body: VBoxContainer, role: String, caption: String, url: String) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	body.add_child(row)
-	row.add_child(_text(role, 14, Color("#c0d5df")))
-	_link_button(row, caption, url)
+func _populate() -> void:
+	if language == TranslationServer.get_locale():
+		return
+	language = TranslationServer.get_locale()
+	for child in body.get_children():
+		body.remove_child(child)
+		child.queue_free()
+	var source := FileAccess.get_file_as_string(COPY).replace("\r", "")
+	source = source.replace("，\n\n灵感源自", "，灵感源自")
+	var links := RegEx.new()
+	links.compile(r"\[([^\]]+)\]\((https://[^)]+)\)")
+	for raw in source.split("\n", false):
+		var line := raw.strip_edges()
+		if line.is_empty() or line.begins_with("# ") or line.begins_with("[前往《原神》官方网站]"):
+			continue
+		if line.begins_with("## "):
+			body.add_child(_text(line.substr(3), 18, TEAL))
+			continue
+		var translated := tr(line)
+		var link := links.search(translated)
+		if link:
+			var row := HBoxContainer.new()
+			body.add_child(row)
+			var prefix := translated.left(link.get_start()).strip_edges()
+			var suffix := translated.substr(link.get_end()).strip_edges()
+			if not prefix.is_empty():
+				row.add_child(_text(prefix, 16, INK))
+			_link_button(row, link.get_string(1), link.get_string(2), not suffix.is_empty())
+			translated = suffix
+			if translated.is_empty():
+				continue
+		var paragraph := _text(translated, 16, INK)
+		paragraph.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		paragraph.add_theme_constant_override("line_spacing", 4)
+		body.add_child(paragraph)
 
 func _link_button(row: HBoxContainer, caption: String, url: String, compact := false) -> void:
 	var link := Button.new()
@@ -135,11 +125,11 @@ func _link_button(row: HBoxContainer, caption: String, url: String, compact := f
 		style.content_margin_left = 6 if compact else 10
 		style.content_margin_right = 6 if compact else 10
 		link.add_theme_stylebox_override(state, style)
+	Styles.press_feedback(link)
 	link.pressed.connect(func():
 		if OS.shell_open(url) != OK:
 			OS.alert(url, tr("无法打开浏览器，请手动访问")))
 	row.add_child(link)
-
 
 func _text(value: String, points: int, tint: Color) -> Label:
 	var label := Label.new()
@@ -148,20 +138,6 @@ func _text(value: String, points: int, tint: Color) -> Label:
 	label.add_theme_color_override("font_color", tint)
 	label.add_theme_font_size_override("font_size", points)
 	return label
-
-func _section(body: VBoxContainer, heading: String, copy: String) -> void:
-	if body.get_child_count() > 0:
-		var gap := Control.new()
-		gap.custom_minimum_size.y = 4
-		body.add_child(gap)
-	body.add_child(_text(heading, 18, TEAL))
-	_paragraph(body, copy)
-
-func _paragraph(body: VBoxContainer, copy: String) -> void:
-	var text := _text(copy, 16, INK)
-	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	text.add_theme_constant_override("line_spacing", 5)
-	body.add_child(text)
 
 func _button(caption: String, action: Callable) -> Button:
 	var button := Button.new()
@@ -181,6 +157,7 @@ func _gui_input(event: InputEvent) -> void:
 			dismiss()
 
 func present() -> void:
+	_populate()
 	if motion:
 		motion.kill()
 	closing = false

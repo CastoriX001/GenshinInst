@@ -1,50 +1,97 @@
 extends Control
 
-const BACKGROUND := Color(0.047, 0.108, 0.12)
-const TRACK := Color(1.0, 1.0, 1.0, 0.14)
-const FILL := Color(0.39, 0.91, 0.88)
-
+const TITLE := preload("res://art/boot/title_layers.svg")
+const GLYPHS := [[0, 484, 78], [484, 234, 529], [718, 278, 743], [996, 282, 981], [1278, 286, 1183], [1564, 134, 1459], [1698, 375, 1553]]
+const FONT := preload("res://zh-cn.ttf")
+const NOTICE := [
+	"GenshinInst 是基于《原神》乐器演奏玩法创作的玩家二次创作项目，属于非官方、非盈利性质的开源项目，",
+	"与米哈游及其关联方无任何官方关系。项目仅用于学习、交流与分享，相关游戏名称、音频、美术及素材版权均归原权利人所有。"
+]
+var elapsed := 0.0
 var loaded := false
-var target := 0.0
-var shown := 0.0
+var closing := false
 
 func _ready() -> void:
-	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	mouse_filter = MOUSE_FILTER_STOP
 	z_index = 100
-	resized.connect(queue_redraw)
-	set_process(true)
-
-func set_progress(value: float) -> void:
-	target = clampf(maxf(target, value), 0.0, 1.0)
+	texture_filter = TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 
 func finish_loading() -> void:
 	loaded = true
-	target = 1.0
-	shown = 1.0
-	queue_redraw()
 	if DisplayServer.get_name() == "headless":
-		queue_free()
-		return
-	# Keep the filled bar on screen for two presented frames, then get out of the way.
-	await get_tree().process_frame
-	await get_tree().process_frame
-	if is_inside_tree():
 		queue_free()
 
 func _process(delta: float) -> void:
-	if loaded:
+	elapsed += minf(delta, 0.05) * 1.58
+	if elapsed < 2.65:
+		queue_redraw()
+	if loaded and not closing and elapsed >= 2.86:
+		closing = true
+		var exit := create_tween()
+		exit.tween_property(self, "modulate:a", 0.0, 0.24).set_trans(Tween.TRANS_SINE)
+		exit.tween_callback(queue_free)
+		set_process(false)
+
+func _piece(region: Rect2, point: Vector2, opacity: float, zoom := 1.0, angle := 0.0) -> void:
+	if opacity <= 0:
 		return
-	var weight := 1.0 - exp(-delta * 14.0)
-	shown = lerpf(shown, target, weight)
-	if absf(target - shown) < 0.002:
-		shown = target
-	queue_redraw()
+	var s := minf(size.x/1920.0, size.y/1080.0) * 0.435
+	draw_set_transform(size/2 + (point - Vector2(1044,388)) * s, angle, Vector2.ONE * s * zoom)
+	draw_texture_rect_region(TITLE, Rect2(-region.size/2, region.size), region, Color(1,1,1,opacity))
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), BACKGROUND)
-	var width := clampf(size.x * 0.34, 180.0, 320.0)
-	var bar := Rect2((size.x - width) * 0.5, (size.y - 4.0) * 0.5, width, 4.0)
-	draw_rect(bar, TRACK)
-	if shown > 0.0:
-		draw_rect(Rect2(bar.position, Vector2(maxf(4.0, bar.size.x * shown), bar.size.y)), FILL)
+	draw_rect(Rect2(Vector2.ZERO, size), Color.WHITE)
+	# Write the orbit from left to right. The note leads the stroke, then settles.
+	var u := smoothstep(0.03, 1.12, elapsed)
+	var x := lerpf(685, 1346, u)
+	var edge := lerpf(x, 1460, smoothstep(1.05,1.31,elapsed))
+	var orbit := Rect2(680, 780, edge-680, 160)
+	_piece(orbit, orbit.get_center()-Vector2(0,670), smoothstep(0.05,0.3,elapsed))
+	var note := Vector2(x, 147 + 0.00078 * (x - 1050) * (x - 1050) - 68 * u)
+	_piece(Rect2(1299,1016,99,123), note, smoothstep(0,0.19,elapsed), 1.0, -0.36 * sin(u*PI))
+	var star := smoothstep(0.44, 0.86, elapsed)
+	_piece(Rect2(996,976,142,159), Vector2(1067,125), star, star + 0.22*sin(star*PI), (star-1)*0.58)
+	# Separate atlas cells let overlapping serifs settle independently.
+	for i in GLYPHS.size():
+		var cell: Array = GLYPHS[i]
+		var region := Rect2(cell[0], 80, cell[1], 516)
+		var t := clampf((elapsed - 0.21 - 0.111*i) / 0.72, 0, 1)
+		var lift := 86.0 * pow(1.0 - t, 3) - 9.0 * sin(t*PI)
+		var center := Vector2(cell[2] + cell[1]*0.5, 338 + lift)
+		_piece(region, center, smoothstep(0,0.64,t), 1.0-0.09*(1-t)*(1-t), (i-3)*0.025*(1-t)*(1-t))
+	var unit_scale := minf(size.x/1920.0, size.y/1080.0) * 0.435
+	draw_set_transform(size/2 - Vector2(1044,388)*unit_scale, 0, Vector2.ONE*unit_scale)
+	for i in 5:
+		var t := clampf((elapsed - 1.21 - 0.055*i)/0.68,0,1)
+		var sx := 1054.0 + i * 16.5
+		var top: float = [360,370,380,395,406][i]
+		var bottom: float = [515,525,525,519,516][i]
+		var line := PackedVector2Array()
+		for j in 13:
+			var fraction := j/12.0
+			var sway := 9*sin(t*TAU*3)*pow(1-t,2)*sin(fraction*PI)
+			line.append(Vector2(sx+sway,lerpf(top,bottom,fraction*smoothstep(0,0.32,t))))
+		if t > 0:
+			draw_polyline(line,Color(0.34,0.37,0.39,smoothstep(0,0.18,t)),maxf(2.6,0.60/unit_scale),true)
+	# A short burst around the star follows the passing note.
+	var bloom := clampf((elapsed-0.53)/0.66,0,1)
+	if bloom > 0 and bloom < 1:
+		for i in 8:
+			var dir := Vector2.from_angle(i*PI/4+0.15)
+			var start := Vector2(1067,125)+dir*(42+76*bloom)
+			draw_line(start,start+dir*32*sin(PI*bloom),Color(0.76,0.57,0.29,sin(PI*bloom)),4,true)
+	for side in [-1,1]:
+		var sub := smoothstep(1.55, 2.02, elapsed)
+		var width := 820*sub
+		if width > 0:
+			var half := Rect2(1062-width if side < 0 else 1062,600,width,76)
+			_piece(half,half.get_center()-Vector2(0,30-14*(1-sub)),sub)
+	draw_set_transform(Vector2.ZERO)
+	var alpha := smoothstep(2.03, 2.53, elapsed)
+	if alpha > 0:
+		var unit := minf(size.x/1920.0, size.y/1080.0)
+		var points := maxi(10, roundi(unit*24))
+		for i in NOTICE.size():
+			var y := size.y - (92 - 45*i)*unit
+			draw_string(FONT, Vector2(0,y), NOTICE[i], HORIZONTAL_ALIGNMENT_CENTER, size.x, points, Color(0.4,0.4,0.4,alpha))

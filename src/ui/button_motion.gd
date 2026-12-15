@@ -10,9 +10,19 @@ var pressed_at := 0
 
 
 func connect_motion() -> void:
-	# Text buttons already have hover/pressed styles. Keep their baselines still.
+	var control: BaseButton = self
+	if control is Button:
+		preload("res://src/ui/drawer_theme.gd").press_feedback(control)
+	if OS.has_feature("mobile") and is_class("Button"):
+		add_theme_stylebox_override("hover", StyleBoxEmpty.new() if get("flat") else get_theme_stylebox("normal"))
+		add_theme_color_override("font_hover_color", get_theme_color("font_color"))
 	if is_class("Button"):
 		return
+	if control is TextureButton:
+		var tint := ShaderMaterial.new()
+		tint.shader = preload("res://shaders/button_press.gdshader")
+		material = tint
+		_tint(0.0)
 	_center_pivot()
 	resized.connect(_center_pivot)
 	mouse_entered.connect(_animate, CONNECT_DEFERRED)
@@ -39,6 +49,8 @@ func _press() -> void:
 
 
 func _release() -> void:
+	if down and material is ShaderMaterial:
+		_tint(1.0)
 	down = false
 	_animate()
 
@@ -49,20 +61,30 @@ func _animate() -> void:
 	if motion:
 		motion.kill()
 	motion = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if material is ShaderMaterial:
+		var amount: float = material.get_shader_parameter("pressed_mix")
+		var pressed := down and not disabled
+		motion.set_parallel(true)
+		motion.tween_method(_tint, amount, 1.0 if pressed else 0.0, 0.045 if pressed else 0.13)
 	if down and not disabled:
 		motion.tween_property(self, "scale", PRESS_SCALE, PRESS_TIME)
 	else:
 		var remaining := PRESS_TIME - (Time.get_ticks_msec() - pressed_at) / 1000.0
 		if remaining > 0.0 and not disabled:
 			motion.tween_property(self, "scale", PRESS_SCALE, remaining)
-		var target := HOVER_SCALE if is_hovered() and not disabled else Vector2.ONE
-		motion.tween_property(self, "scale", target, 0.11)
+		var target := HOVER_SCALE if not OS.has_feature("mobile") and is_hovered() and not disabled else Vector2.ONE
+		motion.tween_property(self, "scale", target, 0.11).set_delay(maxf(0.0,remaining))
 
+
+func _tint(amount: float) -> void:
+	material.set_shader_parameter("pressed_mix",amount)
 
 func _reset_if_hidden() -> void:
 	if not is_visible_in_tree():
 		if motion:
 			motion.kill()
+		if material is ShaderMaterial:
+			_tint(0.0)
 		down = false
 		pressed_at = 0
 		scale = Vector2.ONE

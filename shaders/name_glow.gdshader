@@ -1,5 +1,6 @@
 shader_type canvas_item;
 uniform vec4 accent : source_color;
+uniform float clock = 0.0;
 varying vec2 point;
 
 void vertex() {
@@ -10,7 +11,7 @@ float rising_light(vec2 pos) {
 	// Stagger the lights and vary their horizontal position on each ascent.
 	float lane = floor(pos.x / 13.0);
 	float seed = fract(lane * 0.618034);
-	float cycle = TIME * mix(0.32, 0.49, seed) + fract(seed * 7.3);
+	float cycle = clock * mix(0.32, 0.49, seed) + fract(seed * 7.3);
 	float age = fract(cycle);
 	float jitter = fract(seed * 13.7 + floor(cycle) * 0.4142);
 	float x = mod(pos.x, 13.0) - mix(3.0, 10.0, jitter);
@@ -27,5 +28,5 @@ float rising_light(vec2 pos) {
 void fragment() {
 	vec3 ivory = vec3(1.0, 0.99, 0.95);
 	vec3 ink = mix(ivory, accent.rgb, 0.62 * smoothstep(23.0, 48.0, point.y));
-	COLOR.rgb = mix(ink, vec3(1.0), rising_light(point));
+	COLOR.rgb *= mix(ink, vec3(1.0), rising_light(point));
 }

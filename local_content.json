@@ -44,8 +44,10 @@
     "en": "As Prima Donna of the Korolevskiy Troupe, Vodyanitsa sings the melody herself whenever you play an instrument."
   },
   "example": {
-    "score": "A-\n[FV]--- [NA]--- G-H- | [JX]--- [BS]-QJ H-G- |\n[HV]--- [NA]--- G-F- | [GX]--- [SBM]--- ---- |\n[FV]--- [NA]--- F-G- | [DX]--- [SBM]--- --A- |\n[SV]--- H--- ---- | ---- ---- --A- |\n\n[FV]--- [NA]--- G-H- | [JX]--- [BS]-QJ H-G- |\n[HV]--- [NA]-G- G-F- | [GX]--- [SBM]--- S-D- |\n[FV]--- [NA]--- F-G- | [DX]--- [SBM]--- --A- |\nS--- ---- ---- | ---- ---- H-J- |\n\n[QV]-B- N-A- Q-W- | [JB]-N- [HM]-S- G--- |\nV-B- [HN]-A- E--- | [JB]-[QN]J [HM]-S- G--- |\n[HV]-B- N-A- G-F- | [GB]-N- [SM]--- --A- |\n[SV]-B- [HN]-A- ---- | V-B- N-A- H-J- |\n\n[QV]-B- N-A- QEW- | [JB]-N- [HM]-S- G--- |\nV-B- [HN]-A- T--- | [JB]-[QN]J [HM]-S- G--- |\n[HV]-B- N-[GA]- G-F- | [GB]-N- [DM]--- --S- |\nD--- ---- ---- | ---- ---- ---- |",
-    "zh_CN": "原神 Main Theme   ·   风物之诗琴   ·   每拍四格",
-    "en": "Genshin Impact Main Theme   ·   Windsong Lyre   ·   4 steps per beat"
+    "bpm": 80,
+    "concert": true,
+    "score": "@grid 4\n@gate 180\n(-10)V-A-H--- ---- | V-S-J--- ---- |\nV-A-H--- ---- | V-S-G--- (^+12)Q--- |\n\n[VR]-A-H--- T-Y- | [VU]-S-J--- Y-T- |\n[VY]-A-H--- T-R- | [VT]-S-[EG]--- ---- |\n[VR]-A-H--- R-T- | [VE]-M-[GT]--- E-Q- |\n[VW]-A-[HY]--- ---- | V-A-G--- Q--- |\n\n(^+12)[FV]--- [NA]--- G-H- | [JX]--- [BS]-QJ H-G- |\n[HV]--- [NA]-G- G-F- | [GX]--- [SBM]--- S-D- |\n[FV]--- [NA]--- F-G- | [DX]--- [SBM]--- --A- |\nS--- ---- ---- | ---- ---- H-J- |\n\n[QV]-B- N-A- Q-W- | [JB]-N- [HM]-S- G--- |\nV-B- [HN]-A- E--- | [JB]-[QN]J [HM]-S- G--- |\n[HV]-B- N-A- G-F- | [GB]-N- [SM]--- --A- |\n[SV]-B- [HN]-A- ---- | V-B- N-A- H-J- |\n\n[QV]-B- N-A- QEW- | [JB]-N- [HM]-S- G--- |\nV-B- [HN]-A- T--- | [JB]-[QN]J [HM]-S- G--- |\n[HV]-B- N-[GA]- G-F- | [GB]-N- [DM]--- --S- |\nD--- ---- ---- | ---- ---- ---- |",
+    "zh_CN": "原神 Main Theme   ·   G 调   ·   3/4 拍   ·   每拍四格",
+    "en": "Genshin Impact Main Theme   ·   G   ·   3/4   ·   4 steps per beat"
   }
 }

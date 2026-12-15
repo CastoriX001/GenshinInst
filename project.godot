@@ -11,12 +11,12 @@ config_version=5
 [application]
 
 config/name="GenshinInst"
-config/version="2.0.0"
+config/version="2.0.3"
 run/main_scene="res://boot.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
-boot_splash/bg_color=Color(0.047, 0.108, 0.12, 1)
+boot_splash/bg_color=Color(1, 1, 1, 1)
 boot_splash/show_image=false
-config/icon="res://art/app_icons/icon_512.png"
+config/icon="res://art/APP_ICON.svg"
 
 [display]
 

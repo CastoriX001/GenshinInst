@@ -5,20 +5,38 @@ const PAIRS := {"(": ")", "[": "]", "{": "}", "【": "】", "〖": "〗"}
 const ROWS := ["ZXCVBNM", "ASDFGHJ", "QWERTYU"]
 const OCTAVE_MARKS := ["'", "’", "′", "̇", "̣"]
 const LIMITS := {"bpm": [30, 300], "transpose": [-24, 24], "grid": [1, 16], "volume": [1, 100], "gate": [10, 200]}
+var error_line := -1
+var error_column := 0
+var error_length := 1
 var error := ""
 # Each step references its immutable section, including rests and chords.
 var sections: Array[Dictionary] = []
 var _section := {}
 
-func _directive(line: String) -> bool:
+func _directive(line: String, inline := false) -> bool:
 	var fields := line.to_lower().replace("=", " ").replace("\t", " ").split(" ", false)
 	if fields.size() == 1 and fields[0] == "@reset":
 		_section = {}
 		return true
 	if fields.size() == 1 and fields[0] == "@4":
 		fields = PackedStringArray(["@grid", "4"])
+	if not inline and fields.size() > 1:
+		error_column = line.to_lower().rfind(fields[-1])
+		error_length = fields[-1].length()
+	if fields[0] == "@key":
+		if fields.size() != 2 or fields[1] not in ["+1", "-1", "+12", "-12", "0"]:
+			error = "变调键可用 +1、-1、+12、-12 或 0。"
+			return false
+		var delta := fields[1].to_int()
+		_section = _section.duplicate()
+		_section["pitch_button"] = delta
+		_section["transpose"] = 0 if delta == 0 else clampi(int(_section.get("transpose", 0)) + delta, -24, 24)
+		return true
 	var key := fields[0].substr(1)
 	if not LIMITS.has(key):
+		if not inline:
+			error_column = 0
+			error_length = fields[0].length()
 		error = tr("未知标记 %s。") % fields[0]
 		return false
 	var bounds: Array = LIMITS[key]
@@ -26,6 +44,8 @@ func _directive(line: String) -> bool:
 		error = tr("%s 需要 %d 至 %d 的整数。") % [fields[0], bounds[0], bounds[1]]
 		return false
 	_section = _section.duplicate()
+	if key == "transpose":
+		_section.erase("pitch_button")
 	_section[key] = fields[1].to_int()
 	return true
 
@@ -34,9 +54,11 @@ func _directive(line: String) -> bool:
 func _short_tag(token: String) -> String:
 	if token.is_empty():
 		return ""
+	if token.begins_with("^"):
+		return "@key " + token.substr(1)
 	if token == "!":
 		return "@reset"
-	if token[0] in "+-":
+	if token[0] in "+-" and token.is_valid_int():
 		return "@transpose " + token
 	if token[0] == "=":
 		return "@bpm " + token.substr(1)
@@ -69,6 +91,7 @@ func _record_steps(steps: Array) -> void:
 
 func parse(source: String, space_pause: bool, max_steps := 0) -> Array:
 	error = ""
+	error_line = -1
 	sections.clear()
 	_section = {}
 	var steps := []
@@ -78,9 +101,13 @@ func parse(source: String, space_pause: bool, max_steps := 0) -> Array:
 		var line := _normalize(raw.strip_edges())
 		if line.is_empty() or line.begins_with("#") or line.begins_with("//"):
 			continue
+		error_column = 0
+		error_length = line.length()
 		var valid := _directive(line) if line.begins_with("@") else _line(line, space_pause, steps, max_steps)
 		if not valid:
-			error = tr("第 %d 行 · %s") % [line_number, tr(error)]
+			error_line = line_number - 1
+			error_column += raw.find(raw.strip_edges())
+			error = tr("第 %d 行，第 %d 列 · %s") % [line_number, error_column + 1, tr(error)]
 			return []
 		_record_steps(steps)
 	if not steps.any(func(step): return not step.is_empty()):
@@ -94,8 +121,22 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 	var closing := ""
 	var gap := false
 	var can_pause := false
+	var plain_digit_end := -1
 	var pos := 0
 	while pos < line.length():
+		error_column = pos
+		error_length = 1
+		if line[pos] in "~～〜":
+			if not closing.is_empty() or steps.is_empty() or steps.back().is_empty():
+				error = "请在音符或和弦后使用延音符。"
+				return false
+			_record_steps(steps)
+			if not sections[-1].has("hold"):
+				sections[-1] = sections[-1].duplicate()
+			sections[-1]["hold"] = int(sections[-1].get("hold", 0)) + 1
+			pos += 1
+			gap = false
+			continue
 		if max_steps > 0 and steps.size() >= max_steps:
 			error = "谱面过长，请分段练习。"
 			return false
@@ -109,7 +150,8 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 			var tag := _short_tag(line.substr(pos, end - pos).strip_edges())
 			if not tag.is_empty():
 				_record_steps(steps)
-				if not _directive(tag):
+				error_length = end - pos + 2
+				if not _directive(tag, true):
 					return false
 				pos = end + 1
 				continue
@@ -120,6 +162,15 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 			gap = false
 			can_pause = false
 			continue
+		# Keep legacy 1-2 as a rest. A separated sign or a sign after a
+		# prefixed note starts a new octave token, including inside chords.
+		var octave := 1
+		if c in "+-" and pos < line.length() and line[pos] in "1234567":
+			if c == "+" or not closing.is_empty() or plain_digit_end != pos - 1:
+				octave = 2 if c == "+" else 0
+				c = line[pos]
+				pos += 1
+				error_length = 2
 		if c in "-0—–":
 			if not closing.is_empty():
 				error = "休止符请写在和弦外。"
@@ -144,8 +195,10 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 			can_pause = true
 			continue
 		if c in "1234567":
-			var row := 1
-			if pos < line.length() and line[pos] in OCTAVE_MARKS:
+			var row := octave
+			if octave == 1:
+				plain_digit_end = pos
+			if octave == 1 and pos < line.length() and line[pos] in OCTAVE_MARKS:
 				row = 0 if line[pos] == "̣" else 2
 				pos += 1
 			c = ROWS[row][int(c) - 1]

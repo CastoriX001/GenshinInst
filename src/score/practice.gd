@@ -1,20 +1,31 @@
 extends ColorRect
 
 signal changed
+signal pitch_changed(previous: int, target: int)
 signal preview_step(notes: Array)
 signal play_step(notes: Array, duration: float, section: Dictionary)
 
 const Texts = preload("res://src/app/local_text.gd")
 var example_score := Texts.example()
+var example_bpm := int(Texts.content.get("example", {}).get("bpm", 90))
 const MAX_BYTES := 1048576
 const MAX_SCORE_CHARS := 50000
 const MAX_STEPS := 10000
 const MAX_AUTOMATIC_STEPS_PER_FRAME := 1
 
+var keyboard_height := -1.0
+var ios_folder := ""
+var score_waiting := false
+var ios_poll := 0.0
+var keyboard_ratio := -1.0
+var last_view := Vector2.ZERO
+var compact_hide: Array[Control] = []
+var center := CenterContainer.new()
 var card := PanelContainer.new()
 var motion: Tween
 var closing := false
 var editor := TextEdit.new()
+var marked_line := -1
 var message := Label.new()
 var picker := FileDialog.new()
 var pads: Array
@@ -30,10 +41,10 @@ var paused := false
 var sections: Array[Dictionary] = []
 var base_bpm := 90.0
 var base_grid := 1
-var markers := MenuButton.new()
-const MARKERS := ["@bpm 120", "@transpose +2", "@grid 4", "@volume 75", "@gate 50", "@reset"]
-const SHORT_MARKERS := ["(=120)", "(+2)", "(/4)", "(75%)", "(~50)", "(!)"]
-const MARKER_NAMES := ["速度", "移调（半音）", "每拍格数", "音量 (%)", "音长 (%)", "重置标记"]
+var markers := preload("res://src/ui/glass_choice.gd").new()
+const MARKERS := ["@bpm 120", "@transpose +2", "@grid 4", "@volume 75", "@gate 50", "@key +12", "@reset"]
+const SHORT_MARKERS := ["(=120)", "(+2)", "(/4)", "(75%)", "(~50)", "(^+12)", "(!)"]
+const MARKER_NAMES := ["速度", "移调（半音）", "每拍格数", "音量 (%)", "音长 (%)", "变调键", "重置标记"]
 var time_left := 0.0
 var timestamps: Array = []
 var imported_times: Array = []
@@ -41,14 +52,17 @@ var imported_text := ""
 var current_bank := 0
 var base_pitch := 0
 var played_pitch := 0
+const TextScore = preload("res://src/score/text_score.gd")
 const MidiScore = preload("res://src/score/midi_score.gd")
 var midi: MidiScore
 var midi_bank := -1
 var started := false
-var example_steps := preload("res://src/score/text_score.gd").new().parse(example_score, false)
+var example_steps := TextScore.new().parse(example_score, false)
 
 
 func _ready() -> void:
+	if OS.get_name() == "iOS":
+		ios_folder = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
 	set_process(false)
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var blur := ShaderMaterial.new()
@@ -57,7 +71,6 @@ func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_STOP
 	hide()
 	var styles := preload("res://src/ui/drawer_theme.gd")
-	var center := CenterContainer.new()
 	add_child(center)
 	center.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	center.mouse_filter = MOUSE_FILTER_IGNORE
@@ -90,19 +103,10 @@ func _ready() -> void:
 	markers.focus_mode = FOCUS_NONE
 	markers.custom_minimum_size = Vector2(80, 42)
 	markers.tooltip_text = "在光标处插入标记，从下一个音符开始生效。"
-	_style_action(markers, false)
+	markers.action_caption = "标记"
+	markers.popup_width = 302
 	header.add_child(markers)
-	var popup := markers.get_popup()
-	var paper_menu := styles.box(Color("#123447fa"), 10, Color("#ffe4a876"))
-	paper_menu.set_content_margin_all(10)
-	popup.add_theme_stylebox_override("panel", paper_menu)
-	popup.add_theme_stylebox_override("hover", styles.box(Color("#317475"), 6))
-	popup.add_theme_constant_override("v_separation", 13)
-	popup.add_theme_color_override("font_color", styles.PAPER)
-	popup.add_theme_color_override("font_hover_color", Color("#ffe4a8"))
-	_marker_menu()
-	markers.about_to_popup.connect(_marker_menu)
-	markers.get_popup().id_pressed.connect(_insert_marker)
+	markers.item_selected.connect(_insert_marker)
 	header.add_child(_button("示例", _action.bind(&"example")))
 	header.add_child(_button("导入乐谱", _action.bind(&"import")))
 	var close := TextureButton.new()
@@ -134,10 +138,11 @@ func _ready() -> void:
 	ornament.resized.connect(ornament.queue_redraw)
 	content.add_child(ornament)
 	var help := Label.new()
-	help.text = "字母或数字 1–7 依次弹，(AS)、[AS]、〖AS〗合奏。\n- 和 0 表示停顿，/ 和 | 分组。数字上点升八度，下点降八度。"
+	help.text = "字母或数字 1–7 依次弹，(AS)、[AS]、〖AS〗合奏。每个 ~ 延长一格。\n+1 升八度，-1 降八度。1-2 中间休止一格，1 -2 接低音 2。"
 	help.add_theme_constant_override("line_spacing", 3)
 	help.add_theme_color_override("font_color", Color("#d2e4e5"))
 	content.add_child(help)
+	compact_hide.assign([ornament, help])
 
 	var field := styles.box(Color("#0e2b40aa"), 12, Color("#85a9b877"))
 	field.set_content_margin_all(15)
@@ -153,6 +158,7 @@ func _ready() -> void:
 	edges.shader = preload("res://shaders/score_edges.gdshader")
 	editor.material = edges
 	editor.resized.connect(func(): edges.set_shader_parameter("height", editor.size.y))
+	editor.add_theme_color_override("selection_color", Color("#bb4959"))
 	editor.scroll_smooth = true
 	editor.scroll_v_scroll_speed = 22.0
 	editor.clip_contents = true
@@ -162,6 +168,7 @@ func _ready() -> void:
 	editor.text = example_score
 	editor.add_theme_font_size_override("font_size", 18)
 	editor.text_changed.connect(_show_score_info)
+	editor.text_set.connect(_clear_error)
 	content.add_child(editor)
 	message.custom_minimum_size.y = 22
 	message.clip_text = true
@@ -180,7 +187,7 @@ func _ready() -> void:
 	tempo.min_value = 30
 	tempo.step = 1
 	tempo.max_value = 300
-	tempo.value = 90
+	tempo.value = example_bpm
 	tempo.custom_minimum_size.x = 100
 	footer.add_child(tempo)
 	space_pause.toggled.connect(func(_on): _show_score_info())
@@ -202,20 +209,23 @@ func _ready() -> void:
 
 
 func _marker_menu() -> void:
-	var popup := markers.get_popup()
+	var popup := markers
 	popup.clear()
 	for i in MARKERS.size():
 		var tag: String = MARKERS[i]
 		var key := tag.get_slice(" ", 0).substr(1)
-		var bounds: Array = preload("res://src/score/text_score.gd").LIMITS.get(key, [])
+		var bounds: Array = TextScore.LIMITS.get(key, [])
 		var hint := "" if bounds.is_empty() else "  %d–%d" % bounds
-		popup.add_item("%s%s    %s" % [tr(MARKER_NAMES[i]), hint, SHORT_MARKERS[i]], i)
+		if key == "key":
+			hint = "  ±1 / ±12 / 0"
+		popup.add_item("%s%s    %s" % [tr(MARKER_NAMES[i]), hint, SHORT_MARKERS[i]])
+	popup.add_item(tr("延音") + "    ~")
 
 
 func _insert_marker(index: int) -> void:
 	var line := editor.get_caret_line()
 	var column := editor.get_caret_column()
-	var token: String = SHORT_MARKERS[index]
+	var token: String = "~" if index == SHORT_MARKERS.size() else SHORT_MARKERS[index]
 	editor.grab_focus()
 	editor.remove_secondary_carets()
 	editor.deselect()
@@ -253,17 +263,66 @@ func update_filters() -> void:
 	picker.filters = PackedStringArray(["*.txt,*.json,*.mid,*.midi ; " + tr("乐谱文件"), "*.mid,*.midi ; MIDI", "*.txt,*.json ; " + tr("键位谱与 Sky Music")])
 
 
+func _clear_error() -> void:
+	if marked_line >= 0 and marked_line < editor.get_line_count():
+		editor.set_line_background_color(marked_line, Color.TRANSPARENT)
+	marked_line = -1
+
+
 func _show_score_info() -> void:
+	_clear_error()
 	if editor.text == imported_text and not imported_times.is_empty():
 		if midi != null:
-			message.text = tr("MIDI · 移调 %+d 半音 · 折叠 %d 音 · 近似 %d 音 · 编辑后等间隔") % [midi.shift, midi.folded, midi.approximated]
+			message.text = tr("MIDI · 自动变调 · 折叠 %d 音 · 近似 %d 音 · 编辑后等间隔") % [midi.folded, midi.approximated]
 		else:
 			message.text = "已保留原曲时间，编辑键位后按等间隔演奏。"
 		return
 	message.text = Texts.description("example", "zh_CN", "示例练习   ·   每拍四格") if not space_pause.button_pressed and editor.text == example_score else ""
 
 
+func warm_up() -> void:
+	if visible:
+		return
+	modulate.a = 0.001
+	show()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if not motion:
+		hide()
+		modulate.a = 1.0
+
+
+func _fit_keyboard() -> void:
+	var height := DisplayServer.virtual_keyboard_get_height() / maxf(0.01, get_screen_transform().get_scale().y)
+	if keyboard_ratio >= 0:
+		height = keyboard_ratio * size.y
+	_layout_editor(height)
+
+func _layout_editor(height: float) -> void:
+	if size.y < 1 or size.x < 1:
+		return
+	height = clampf(height, 0, size.y * 0.74)
+	if is_equal_approx(keyboard_height, height) and size == last_view:
+		return
+	last_view = size
+	keyboard_height = height
+	for item in compact_hide:
+		item.visible = height < 1
+	var available := size.y - height
+	var factor := minf(1.0, minf(size.x / 692.0, available / (248.0 if height > 0 else 458.0)))
+	center.scale = Vector2.ONE * factor
+	center.offset_right = size.x / factor - size.x
+	center.offset_bottom = available / factor - size.y
+	var content := card.get_child(0) as VBoxContainer
+	content.add_theme_constant_override("separation", 4 if height > 0 else 12)
+	card.custom_minimum_size.y = clampf(available / factor - 8, 220, 442)
+	editor.adjust_viewport_to_caret.call_deferred()
+
+
 func present(active: Array, bank := 0, pitch := 0) -> void:
+	_marker_menu()
+	keyboard_height = -1.0
+	set_process(true)
 	base_pitch = pitch
 	pads = active
 	current_bank = bank
@@ -285,13 +344,21 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if not card.get_global_rect().has_point(event.global_position):
 			accept_event()
-			dismiss()
+			if OS.has_feature("mobile"):
+				editor.release_focus()
+				tempo.get_line_edit().release_focus()
+				DisplayServer.virtual_keyboard_hide()
+			else:
+				dismiss()
 
 
 func dismiss() -> void:
 	if closing or not visible:
 		return
 	closing = true
+	set_process(false)
+	if OS.has_feature("mobile"):
+		DisplayServer.virtual_keyboard_hide()
 	editor.release_focus()
 	tempo.get_line_edit().release_focus()
 	if motion:
@@ -304,6 +371,19 @@ func dismiss() -> void:
 
 func _action(action: StringName) -> void:
 	if action == &"import":
+		editor.release_focus()
+		tempo.get_line_edit().release_focus()
+		if OS.has_feature("mobile"):
+			DisplayServer.virtual_keyboard_hide()
+		if not ios_folder.is_empty() and FileAccess.file_exists(ios_folder.path_join(".score-ready")):
+			if score_waiting:
+				return
+			_poll_score(false)
+			var request := FileAccess.open(ios_folder.path_join(".score-request"), FileAccess.WRITE)
+			if request:
+				request.close()
+				score_waiting = true
+				return
 		picker.popup_centered_ratio(0.8)
 	else:
 		space_pause.button_pressed = false
@@ -312,7 +392,7 @@ func _action(action: StringName) -> void:
 		imported_times = []
 		editor.text = example_score
 		editor.scroll_vertical = 0
-		tempo.value = 90
+		tempo.value = example_bpm
 		_show_score_info()
 
 
@@ -329,6 +409,19 @@ func _apply_midi(source: MidiScore) -> void:
 	editor.scroll_vertical = 0
 	_show_score_info()
 
+
+func _poll_score(accept: bool) -> void:
+	for ext in ["mid","midi","txt","json","cancel","error"]:
+		var path := ios_folder.path_join(".picked-score." + ext)
+		if not FileAccess.file_exists(path):
+			continue
+		score_waiting = false
+		if accept and ext != "cancel":
+			if ext == "error":
+				message.text = "请选择不超过 1 MB 的 TXT、JSON 或 MIDI 文件。"
+			else:
+				_load_file(path)
+		DirAccess.remove_absolute(path)
 
 func _load_file(path: String) -> void:
 	var file := FileAccess.open(path, FileAccess.READ)
@@ -357,10 +450,14 @@ func _load_file(path: String) -> void:
 	var sky := preload("res://src/score/sky_score.gd").new()
 	score = _read_score(score, sky)
 	if not score.is_empty():
-		var probe := preload("res://src/score/text_score.gd").new()
+		var probe := TextScore.new()
 		var parsed := probe.parse(score, false, MAX_STEPS)
 		if parsed.is_empty():
-			message.text = probe.error if not probe.error.is_empty() else "文件中没有可读取的谱面。"
+			if probe.error_line >= 0 and sky.times.is_empty() and score.length() <= MAX_SCORE_CHARS:
+				editor.text = score
+				_show_error(probe)
+			else:
+				message.text = probe.error
 			return
 		midi = null
 		imported_text = score
@@ -372,13 +469,29 @@ func _load_file(path: String) -> void:
 
 func _read_score(source: String, sky: RefCounted) -> String:
 	var text := source.trim_prefix("\ufeff").strip_edges()
-	if text.begins_with("{") or (text.begins_with("[") and text.substr(1).strip_edges().begins_with("{")):
+	if (text.begins_with("{") and ":" in text) or (text.begins_with("[") and text.substr(1).strip_edges().begins_with("{")):
 		var converted: String = sky.convert(text)
 		message.text = sky.error
 		return converted
 	if text.is_empty():
 		message.text = "请输入键位谱。"
-	return text
+	return "" if text.is_empty() else source.trim_prefix("\ufeff")
+
+
+func _show_error(parser: TextScore) -> void:
+	_clear_error()
+	message.text = parser.error
+	if parser.error_line >= 0:
+		var line := parser.error_line
+		marked_line = line
+		editor.set_line_background_color(line, Color("#f8726138"))
+		var col := parser.error_column + int(line == 0 and editor.text.begins_with("\ufeff"))
+		editor.remove_secondary_carets()
+		editor.set_caret_line(line)
+		editor.set_caret_column(col)
+		editor.select(line, col, line, col + parser.error_length)
+		editor.center_viewport_to_caret()
+		editor.center_viewport_to_caret.call_deferred()
 
 
 func _start(auto_play := false) -> void:
@@ -399,19 +512,22 @@ func _start(auto_play := false) -> void:
 		message.text = "谱面过长，请分段练习。"
 		return
 	var times: Array = imported_times if editor.text == imported_text else sky.times
-	var parser := preload("res://src/score/text_score.gd").new()
+	var parser := TextScore.new()
 	var parsed := parser.parse(score, space_pause.button_pressed and times.is_empty(), MAX_STEPS)
 	if parsed.is_empty():
-		message.text = parser.error
+		_show_error(parser)
 		return
 	if parsed.size() > MAX_STEPS:
 		message.text = "谱面过长，请分段练习。"
 		return
 	base_grid = 4 if parsed == example_steps else 1
 	sections = parser.sections
+	# The included arrangement starts in concert pitch regardless of saved tuning.
+	if score == example_score and Texts.content.get("example", {}).get("concert", false):
+		base_pitch = 0
+		for section in sections:
+			section["concert"] = true
 	# Keep the timing of missing notes, including imported Sky timestamps.
-	for i in parsed.size():
-		parsed[i] = parsed[i].filter(func(pad): return pad in pads)
 	if tempo.get_line_edit().has_focus():
 		tempo.apply()
 	base_bpm = tempo.value
@@ -428,7 +544,7 @@ func restart() -> void:
 	paused = false
 	started = false
 	position_in_score = 0
-	remaining = [] if automatic else steps[0].duplicate()
+	remaining = [] if automatic else steps[0].filter(func(pad): return pad in pads)
 	time_left = 0.0
 	if automatic and not timestamps.is_empty():
 		time_left = timestamps[0] / 1000.0
@@ -482,7 +598,7 @@ func _advance() -> void:
 	if position_in_score == steps.size():
 		set_process(false)
 	elif not automatic:
-		remaining = steps[position_in_score].duplicate()
+		remaining = steps[position_in_score].filter(func(pad): return pad in pads)
 		if remaining.is_empty():
 			time_left += step_duration()
 		set_process(remaining.is_empty())
@@ -496,11 +612,22 @@ func step_duration() -> float:
 	if automatic and position_in_score + 1 < timestamps.size():
 		return (timestamps[position_in_score + 1] - timestamps[position_in_score]) / 1000.0
 	var section := current_section()
-	return 60.0 / (section.get("bpm", base_bpm) * section.get("grid", base_grid))
+	return (1 + int(section.get("hold", 0))) * 60.0 / (section.get("bpm", base_bpm) * section.get("grid", base_grid))
 
 
 func _process(delta: float) -> void:
-	if visible or paused:
+	if visible and OS.has_feature("mobile"):
+		if not ios_folder.is_empty():
+			ios_poll -= delta
+			if ios_poll <= 0:
+				ios_poll = 0.09
+				var frame := ios_folder.path_join(".keyboard-ratio")
+				if FileAccess.file_exists(frame):
+					keyboard_ratio = FileAccess.get_file_as_string(frame).to_float()
+				if score_waiting:
+					_poll_score(true)
+		_fit_keyboard()
+	if visible or paused or steps.is_empty():
 		return
 	# The score clock freezes both the cursor and queued audio during pause.
 	for item in pending_audio:
@@ -524,6 +651,10 @@ func _process(delta: float) -> void:
 			if position_in_score == steps.size():
 				changed.emit()
 				return
+		var pitch := int(current_section().get("transpose", 0))
+		if played_pitch != base_pitch + pitch:
+			pitch_changed.emit(played_pitch - base_pitch, pitch)
+			played_pitch = base_pitch + pitch
 		started = true
 		advanced += 1
 		var notes: Array = steps[position_in_score]
@@ -531,8 +662,9 @@ func _process(delta: float) -> void:
 			preview_step.emit(notes)
 			# Include any overshoot so dense chords retain their original spacing.
 			var section := current_section()
+			var hold := int(section.get("hold", 0))
 			pending_audio.append({"notes": notes, "section": section,
-				"duration": step_duration() * section.get("gate", 100) / 100.0, "wait": audio_delay + time_left})
+				"duration": step_duration() * (hold + section.get("gate", 100) / 100.0) / (1 + hold), "wait": audio_delay + time_left})
 		time_left += step_duration()
 		changed.emit()
 	while not pending_audio.is_empty() and pending_audio[0].wait <= 0:

@@ -13,6 +13,20 @@ static func box(color: Color, radius: int, border := Color.TRANSPARENT) -> Style
 		style.border_color = border
 	return style
 
+static func press_feedback(button: Button) -> void:
+	if button.flat or button is CheckBox or button is CheckButton:
+		return
+	var normal := button.get_theme_stylebox("normal") as StyleBoxFlat
+	if normal == null:
+		return
+	var active := normal.duplicate() as StyleBoxFlat
+	active.bg_color = Color("#489e96")
+	active.border_color = Color("#bde8db")
+	for state in ["pressed","hover_pressed"]:
+		button.add_theme_stylebox_override(state, active)
+		button.add_theme_color_override("font_" + state + "_color", Color.WHITE)
+		button.add_theme_color_override("icon_" + state + "_color", Color.WHITE)
+
 static func apply(panel: Panel) -> void:
 	panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	var theme := Theme.new()
@@ -104,6 +118,7 @@ static func modal_action(button: Button, primary: bool) -> void:
 		button.add_theme_stylebox_override(state, style)
 		var suffix: String = "" if state == "normal" else "_" + state
 		button.add_theme_color_override("font" + suffix + "_color", ink)
+	press_feedback(button)
 
 
 static func modal_scroll(scroll: VScrollBar) -> void:

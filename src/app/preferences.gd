@@ -2,13 +2,13 @@ extends RefCounted
 
 const PATH := "user://performance.cfg"
 const DEFAULT_KEYS := "QWERTYUASDFGHJZXCVBNM"
-const PITCH_DEFAULTS := "[-0=]"
-const OPTIONS := {
-	"diameter": ["琴键大小", 38, 76, 55],
-	"horizontal": ["横向间距", 60, 130, 84],
-	"vertical": ["纵向间距", 57, 96, 67],
-	"x": ["左右偏移", -150, 150, 0],
-	"y": ["上下偏移", -75, 75, 0],
+const PITCH_DEFAULTS := "[-0=] "
+var options := {
+	"diameter": ["琴键大小", 30, 96, 55],
+	"horizontal": ["横向间距", 42, 158, 84],
+	"vertical": ["纵向间距", 42, 138, 67],
+	"x": ["左右偏移", -280, 280, 0],
+	"y": ["上下偏移", -160, 160, 0],
 }
 const SPECIAL_KEYS := {
 	KEY_SPACE: "空格", KEY_ENTER: "回车", KEY_TAB: "Tab", KEY_BACKSPACE: "退格",
@@ -29,15 +29,24 @@ func _init() -> void:
 		config.clear()
 	if config.has_section_key("player", "uid"):
 		config.erase_section_key("player", "uid")
-	for name in OPTIONS:
-		var limits: Array = OPTIONS[name]
+	var default_margin := 0
+	if OS.has_feature("mobile"):
+		var safe := DisplayServer.get_display_safe_area()
+		var width := DisplayServer.screen_get_size().x
+		var inset := maxi(safe.position.x, width - safe.end.x) if safe.size.x > 0 else 0
+		default_margin = clampi(ceili(100.0 * inset / maxi(1, width)), 5, 16)
+	options["safe_margin"] = ["安全边距", 0, 16, default_margin]
+	for name in options:
+		var limits: Array = options[name]
 		values[name] = number(name, limits[1], limits[2], limits[3])
+	if not config.has_section_key("player", "safe_margin") and config.has_section_key("player", "safe_edges"):
+		values.safe_margin = maxi(5, default_margin) if config.get_value("player", "safe_edges") else 0
 	var saved = config.get_value("player", "keys", DEFAULT_KEYS)
 	if saved is String:
 		saved = letter_codes(saved)
-	if saved is PackedInt32Array and saved.size() in [21, keys.size()]:
+	if saved is PackedInt32Array and saved.size() in [21, 26, keys.size()]:
 		for code in saved:
-			if not valid_key(code) or saved.count(code) != 1:
+			if not valid_key(code) or (saved.size() >= 26 and code in saved.slice(21) and saved.count(code) != 1):
 				return
 		# Preserve old note bindings even if they already use a pitch shortcut.
 		if saved.size() == 21:
@@ -65,7 +74,28 @@ func _init() -> void:
 						return
 				used[target] = true
 				saved.append(target)
+		if saved.size() == 26:
+			for candidate in [KEY_SPACE, KEY_TAB, KEY_ENTER, KEY_SHIFT] + range(KEY_F1, KEY_F24 + 1):
+				if candidate not in saved:
+					saved.append(candidate)
+					break
 		keys = saved
+
+func pads_for(code: int) -> Array[int]:
+	var result: Array[int] = []
+	for pad in 21:
+		if keys[pad] == code:
+			result.append(pad)
+	return result
+
+func bind_key(pad: int, code: int) -> bool:
+	if not valid_key(code):
+		return false
+	for i in keys.size():
+		if i != pad and (i >= 21 or pad >= 21) and code == keys[i]:
+			return false
+	keys[pad] = code
+	return true
 
 func _migrate_legacy_user_data() -> void:
 	# The app was renamed from 风物之诗琴 to GenshinInst. Keep desktop
@@ -115,6 +145,10 @@ func save(bank: String, pitch: int, volume: int) -> Error:
 	for name in values:
 		config.set_value("player", name, values[name])
 	config.set_value("player", "keys", keys)
+	if config.has_section_key("player", "solo"):
+		config.erase_section_key("player", "solo")
+	if config.has_section_key("player", "extra_keys"):
+		config.erase_section_key("player", "extra_keys")
 	config.set_value("player", "bank", bank)
 	config.set_value("player", "pitch", pitch)
 	config.set_value("player", "volume", volume)

@@ -1,0 +1,68 @@
+# Godot --headless --path . --script res://tools/check_midi.gd
+extends SceneTree
+const Midi = preload("res://src/score/midi_score.gd")
+
+func _track(events: String) -> String:
+	var data := events.replace(" ", "") + "00ff2f00"
+	return "4d54726b%08x" % (data.length() / 2) + data
+
+func _initialize() -> void:
+	var banks = preload("res://src/performance/instruments.gd")
+	for bank in banks.BANKS.size():
+		var spec: Dictionary = banks.BANKS[bank]
+		var pads: Array = banks.active_pads(bank)
+		for shift in range(-24,25):
+			var mapping = banks.pitch_map(bank,shift)
+			var notes := {}
+			var uses := {}
+			for pad in pads:
+				if not spec.has("hits") and not (spec.get("layout") == "chords" and pad < 7):
+					notes[banks.midi(spec,pad,0)] = pad
+			for pad in pads:
+				var sample: Vector2i = mapping[pad]
+				if pad not in notes.values():
+					assert(sample == Vector2i(pad,shift))
+					continue
+				var target: int = banks.midi(spec,pad,0) + shift
+				assert(sample.x in notes.values() and banks.midi(spec,sample.x,0) + sample.y == target)
+				if notes.has(target):
+					assert(sample.y == 0)
+				elif target > notes.keys().max() or target < notes.keys().min():
+					uses[sample.x] = uses.get(sample.x,0) + 1
+					assert(uses[sample.x] <= 3)
+			if bank == 0 and shift in [12,24]:
+				print("Lyre +",shift," overflow sample use ",uses)
+	var midi := Midi.new()
+	var header := "4d546864000000060001000201e0"
+	var tempo := _track("00ff510307a120 8360ff51030f4240")
+	var notes := _track("00901860 003c60 004060 83604350 83606060 00992040")
+	var data := (header + tempo + notes).hex_decode()
+	assert(midi.parse(data, 3))
+	assert(midi.times == [0.0, 500.0, 1500.0])
+	assert(midi.arrange(0, 50000) == "(^-12)[ZQE] T (+13)U")
+	assert(midi.folded == 1)
+	assert(midi.approximated == 0)
+	assert(midi.arrange(0, 2).is_empty())
+	assert(midi.arrange(5, 50000).is_empty())
+	for bank in [0, 1, 2, 3, 4, 7, 8, 9, 10]:
+		var score := midi.arrange(bank, 50000)
+		var steps := preload("res://src/score/text_score.gd").new().parse(score, false)
+		assert(steps.size() == midi.times.size())
+		if bank == 10:
+			assert(steps[0].size() > 1)
+		for step in steps:
+			for pad in step:
+				assert(pad in preload("res://src/performance/instruments.gd").active_pads(bank))
+				assert(bank not in [3, 7] or pad >= 7)
+	assert(not midi.parse(data, 2))
+	for i in data.size():
+		assert(not midi.parse(data.slice(0, i), 100))
+	header = "4d546864000000060000000101e0"
+	for invalid in ["00992460", "00903c00", "003c60", "00ff5103000000", "8181818100", "00f0050012"]:
+		assert(not midi.parse((header + _track(invalid)).hex_decode(), 100))
+	var scale := _track("00c001 00903d50 603f50 604150 604250 604450 604650 604850")
+	assert(midi.parse((header + scale).hex_decode(), 100))
+	assert(midi.arrange(0, 50000) == "(^+1)A S D F G H J")
+	assert(midi.approximated == 0)
+	print("MIDI PASS")
+	quit()

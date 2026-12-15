@@ -8,7 +8,6 @@ const INVALID := "MIDI 文件损坏或不完整。"
 const TOO_LONG := "谱面过长，请分段练习。"
 var error := ""
 var times := []
-var shift := 0
 var folded := 0
 var approximated := 0
 var _bytes: PackedByteArray
@@ -165,7 +164,7 @@ func arrange(bank: int, max_chars: int) -> String:
 	# Prefer the same pitch class in another octave to changing a note.
 	var mapped := {}
 	var costs := {}
-	for n in range(-84, 212):
+	for n in range(-24, 152):
 		var best := INF
 		for pitch in pitches:
 			var distance := absi(pitch - n)
@@ -177,31 +176,64 @@ func arrange(bank: int, max_chars: int) -> String:
 		costs[n] = best
 	var ticks := _groups.keys()
 	ticks.sort()
-	var histogram := {}
-	var steps := []
+	# One button state per onset keeps a chord simultaneous. Prefer original
+	# pitches, then fewer button changes, then a central keyboard position.
+	# Backtrack the cheapest sequence so a scale can stay in one key.
+	# Switching costs less than folding an octave. Keep only 49 running costs.
+	var costs_so_far := PackedFloat64Array()
+	costs_so_far.resize(49)
+	var choices := PackedByteArray()
+	var groups := []
+	var winner := 24
 	for tick in ticks:
 		var notes: Array = _groups[tick].keys()
 		notes.sort()
-		if spec.get("monophonic", false):
-			notes = [notes.back()]
-		steps.append(notes)
-		for n in notes:
-			histogram[n] = histogram.get(n, 0) + 1
-	var best := INF
-	for candidate in range(-84, 85):
-		# Prefer octave shifts when two choices fit the same notes.
-		var cost := absf(candidate) * 0.001 + (0.0 if candidate % 12 == 0 else 0.25)
-		for n in histogram:
-			cost += costs[n + candidate] * histogram[n]
-		if cost < best:
-			best = cost
-			shift = candidate
+		groups.append(notes)
+		var next := PackedFloat64Array()
+		var best := INF
+		var next_winner := 24
+		for index in 49:
+			var candidate := index - 24
+			var stay := costs_so_far[index]
+			var change := costs_so_far[winner] + 0.48 + absf(candidate) * 0.0001
+			choices.append(index if stay <= change else winner)
+			# Charge distance from center only at a phrase boundary. A long
+			# stretch of common notes must not pull the melody back to zero.
+			var cost := minf(stay, change)
+			if groups.size() == 1:
+				cost += absf(candidate) * 0.0001
+			for n in notes:
+				cost += costs[n - candidate]
+			next.append(cost)
+			if cost < best:
+				best = cost
+				next_winner = index
+		winner = next_winner
+		costs_so_far = next
+	var shifts := PackedInt32Array()
+	shifts.resize(groups.size())
+	for i in range(groups.size() - 1, -1, -1):
+		shifts[i] = winner - 24
+		winner = choices[i * 49 + winner]
+	var previous := 0
 	var lines := PackedStringArray()
 	var length := 0
-	for notes in steps:
+	for i in groups.size():
+		var notes: Array = groups[i]
+		var selected := shifts[i]
+		var prefix := ""
+		if selected != previous:
+			var delta := selected - previous
+			if selected == 0:
+				prefix = "(^0)"
+			elif absi(delta) in [1, 12]:
+				prefix = "(^%+d)" % delta
+			else:
+				prefix = "(%+d)" % selected
+		previous = selected
 		var keys := ""
 		for note in notes:
-			var target: int = note + shift
+			var target: int = note - selected
 			var pitch: int = mapped[target]
 			if absi(pitch - target) >= 6:
 				folded += 1
@@ -211,6 +243,7 @@ func arrange(bank: int, max_chars: int) -> String:
 			if key not in keys:
 				keys += key
 		var token := keys if keys.length() == 1 else "[" + keys + "]"
+		token = prefix + token
 		length += token.length() + (0 if lines.is_empty() else 1)
 		if length > max_chars:
 			error = TOO_LONG

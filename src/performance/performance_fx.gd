@@ -1,23 +1,36 @@
 extends RefCounted
 
 # Values are stored in display units. Only the instrument path enters this rack.
-const GROUPS := ["混响", "回声", "EQ"]
+const GROUPS := ["混响", "回声", "EQ", "压缩"]
 # Godot's editor hint starts predelay at 20 ms, but the setter accepts lower
 # values; the presets intentionally use 6/12 ms for small rooms.
 const FIELDS := [
 	[["湿声量",0,60,1,"%"],["衰减时间",0.3,5,0.1," s"],["预延迟",0,80,1," ms"],["高频阻尼",0,100,1,"%"]],
 	[["湿声量",0,50,1,"%"],["回声间隔",30,1000,5," ms"],["反馈量",0,75,1,"%"],["高频截止",1,16,0.5," kHz"]],
-	[["32",-9,9,0.5,""],["100",-9,9,0.5,""],["320",-9,9,0.5,""],["1k",-9,9,0.5,""],["3.2k",-9,9,0.5,""],["10k",-9,9,0.5,""]]
+	[["32",-9,9,0.5,""],["100",-9,9,0.5,""],["320",-9,9,0.5,""],["1k",-9,9,0.5,""],["3.2k",-9,9,0.5,""],["10k",-9,9,0.5,""]],
+	[["阈值",-42,-6,1," dB"],["压缩比",1,6,0.1,":1"],["起动时间",1,40,1," ms"],["释放时间",40,500,5," ms"]]
 ]
 const PRESETS := [
 	{"小房间":[9,0.6,6,60], "录音室":[14,1.1,12,48], "音乐厅":[22,2.4,23,40], "大教堂":[32,4.3,36,32], "温暖人声":[18,1.8,40,55]},
 	{"短促回声":[12,90,8,7], "八分音符":[16,250,24,6], "附点八分":[21,375,35,5], "四分音符":[18,500,28,6], "山谷回声":[27,650,48,3.5]},
-	{"平直":[0,0,0,0,0,0], "清亮拨弦":[-3,-1,-2,0,2,2], "温暖柔和":[-2,2,1,0,-1,-2], "人声靠前":[-6,-2,-2,1,2,1], "鼓点突出":[-1,3,-2,0,2,0]}
+	{"平直":[0,0,0,0,0,0], "清亮拨弦":[-3,-1,-2,0,2,2], "温暖柔和":[-2,2,1,0,-1,-2], "人声靠前":[-6,-2,-2,1,2,1], "鼓点突出":[-1,3,-2,0,2,0]},
+	{"轻柔均衡":[-20,1.6,18,160], "和弦控制":[-23,2.4,10,130], "柔和人声":[-25,2.1,12,225], "鼓点瞬态":[-18,2.8,28,95]}
 ]
-const SCENES := {"原声直通":[-1,-1,-1], "贴耳练习":[0,-1,-1], "清澈琴房":[1,-1,1], "空灵音乐厅":[2,2,1], "教堂独唱":[4,-1,3], "山谷回响":[3,4,2], "节奏鼓组":[0,0,4]}
+# Room, delay, EQ, compressor. Keep scene order stable for saved profiles.
+const SCENES := {
+	"原声直通":[-1,-1,-1,-1],
+	"贴耳练习":[0,-1,-1,0],
+	"清澈琴房":[1,-1,1,1],
+	"空灵音乐厅":[2,2,2,0],
+	"教堂独唱":[4,-1,3,2],
+	"山谷回响":[3,4,2,-1],
+	"节奏鼓组":[0,0,4,3]
+}
 const BEATS := [0.0,0.5,0.75,1.0,0.25]
 const SYNC := ["自由时间","1/8","1/8 ·","1/4","1/16"]
 const SEND := &"InstrumentEcho"
+var compressor := AudioEffectCompressor.new()
+var compression_index := -1
 var bus := -1
 var send_bus := -1
 var eq_index := -1
@@ -45,7 +58,7 @@ func setup(settings: ConfigFile) -> void:
 	# A previous scene may have left its EQ/Reverb on this bus.
 	for i in range(AudioServer.get_bus_effect_count(bus) - 1, -1, -1):
 		var effect := AudioServer.get_bus_effect(bus, i)
-		if effect is AudioEffectEQ6 or effect is AudioEffectReverb:
+		if effect is AudioEffectEQ6 or effect is AudioEffectReverb or effect is AudioEffectCompressor:
 			AudioServer.remove_bus_effect(bus, i)
 	AudioServer.add_bus()
 	send_bus = AudioServer.bus_count - 1
@@ -55,6 +68,9 @@ func setup(settings: ConfigFile) -> void:
 	delay_index = AudioServer.get_bus_effect_count(send_bus) - 1
 	AudioServer.add_bus_effect(bus,eq)
 	eq_index = AudioServer.get_bus_effect_count(bus) - 1
+	AudioServer.add_bus_effect(bus,compressor)
+	compression_index = AudioServer.get_bus_effect_count(bus) - 1
+	AudioServer.set_bus_effect_enabled(bus,compression_index,false)
 	AudioServer.add_bus_effect(bus,room)
 	room_index = AudioServer.get_bus_effect_count(bus) - 1
 	AudioServer.set_bus_effect_enabled(bus,eq_index,false)
@@ -66,7 +82,7 @@ func dispose() -> void:
 		AudioServer.remove_bus(send)
 	if bus >= 0:
 		for i in range(AudioServer.get_bus_effect_count(bus)-1,-1,-1):
-			if AudioServer.get_bus_effect(bus,i) in [eq,room]:
+			if AudioServer.get_bus_effect(bus,i) in [eq,room,compressor]:
 				AudioServer.remove_bus_effect(bus,i)
 	send_bus = -1
 	bus = -1
@@ -78,7 +94,7 @@ func dispose() -> void:
 
 func _scene(index: int) -> Dictionary:
 	var result := {"master":index != 0, "scene":index, "sync":0, "on":[], "local":[], "values":[]}
-	for group in 3:
+	for group in GROUPS.size():
 		var preset: int = SCENES.values()[index][group]
 		result.on.append(preset >= 0)
 		result.local.append(maxi(0,preset))
@@ -95,9 +111,9 @@ func valid(s: Variant) -> bool:
 	if not s.get("sync") is int or s.sync < 0 or s.sync >= BEATS.size():
 		return false
 	for key in ["on","local","values"]:
-		if not s.get(key) is Array or s[key].size() != 3:
+		if not s.get(key) is Array or s[key].size() != GROUPS.size():
 			return false
-	for i in 3:
+	for i in GROUPS.size():
 		if not s.on[i] is bool or not s.local[i] is int or s.local[i] < -1 or s.local[i] >= PRESETS[i].size():
 			return false
 		if not s.values[i] is Array or s.values[i].size() != FIELDS[i].size():
@@ -109,9 +125,28 @@ func valid(s: Variant) -> bool:
 	return true
 
 func select_bank(id: String) -> void:
-	bank_id = id
-	var saved = config.get_value("fx",id,{})
+	if not bank_id.is_empty():
+		return
+	bank_id = "global"
+	for group in ["fx", "fx_user"]:
+		var old = config.get_value(group, bank_id, config.get_value(group, id, {}))
+		if old is Dictionary and old.get("on") is Array and old.on.size() == 3:
+			var upgraded := _scene(0)
+			for key in ["on","local","values"]:
+				if old.get(key) is Array and old[key].size() == 3:
+					old[key].append(upgraded[key][3])
+			if valid(old):
+				config.set_value(group, bank_id, old)
+		if not config.has_section_key(group, bank_id):
+			var legacy = config.get_value(group, id, {})
+			if valid(legacy):
+				config.set_value(group, bank_id, legacy.duplicate(true))
+	var saved = config.get_value("fx",bank_id,{})
 	state = saved.duplicate(true) if valid(saved) else _scene(0)
+	if state.scene >= 0 and state != config.get_value("fx_user",bank_id,{}):
+		var enabled: bool = state.master
+		state = _scene(state.scene)
+		state.master = enabled
 	apply(true)
 
 func commit() -> void:
@@ -162,6 +197,13 @@ func _clear_tail(index: int, slot: int, effect: AudioEffect, send: bool) -> void
 func apply(flush := false) -> void:
 	if bus < 0 or send_bus < 0:
 		return
+	var c: Array = state.values[3]
+	compressor.threshold = c[0]
+	compressor.ratio = c[1]
+	compressor.attack_us = c[2] * 1000.0
+	compressor.release_ms = c[3]
+	compressor.gain = 0.0
+	AudioServer.set_bus_effect_enabled(bus, compression_index, state.master and state.on[3])
 	var v: Array = state.values[0]
 	var d: Array = state.values[1]
 	var use_room: bool = state.master and state.on[0] and v[0] > 0
