@@ -1,14 +1,39 @@
-# GenshinInst
+<h1 align="center">
+  <img src="./art/app_icons/icon_512.png" width="128" height="128" alt="GenshinInst 星弧音符标志">
+  <br>
+  GenshinInst
+</h1>
 
-GenshinInst 是一款用 **Godot 4.4.1** 开发的乐器演奏与跟练工具，灵感来自《原神》的乐器演奏玩法。由 [@西贝咕咕咕](https://space.bilibili.com/323632218) 开发，属于非官方玩家作品，与米哈游及 HoYoverse 无官方关联。
+<p align="center">
+  <strong>用键盘或触屏，奏响《原神》里的旋律</strong><br>
+  10 件乐器与沃雅妮莎人声 · 乐谱编辑 · MIDI 导入 · 自动演奏与跟练
+</p>
 
-支持 10 件乐器和沃雅妮莎人声的演奏布局、键盘与触控、中英文切换、移调、效果器、文本谱编辑、自动演奏和跟练。可导入键位谱、Sky Music JSON 和 MIDI。MIDI 会按可用音域和音阶进行适配，部分音符可能被折回其他八度或近似到相邻音高。
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#试奏-moonlit-current">试奏示例曲</a> ·
+  <a href="#素材来源与署名">素材署名</a> ·
+  <a href="#开源许可与版权声明">开源许可</a> ·
+  <a href="#致谢与反馈">反馈</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/CastoriX001/GenshinInst">GitHub</a> ·
+  <a href="https://gitee.com/SibeiLinmu/genshin-inst">Gitee</a> ·
+  <a href="https://space.bilibili.com/323632218">Bilibili @西贝咕咕咕</a>
+</p>
+
+## 演奏与跟练
+
+GenshinInst 是由 [@西贝咕咕咕](https://space.bilibili.com/323632218) 使用 **Godot 4.4.1** 开发的非官方玩家作品，灵感来自《原神》的乐器演奏玩法，与米哈游及 HoYoverse 无官方关联。
+
+- **自由演奏**　用键盘或触屏弹奏，随时切换音源、移调或调整效果器。界面支持中文和英文。
+- **乐谱编辑**　输入键位谱或数字谱，也可以导入 Sky Music JSON 和 MIDI。转换 MIDI 时，超出音域的音符可能折回其他八度或取相邻音高。
+- **自动演奏与跟练**　先听一遍完整旋律，再跟着提示逐步练习。想马上试试，可以从 [Moonlit Current](#试奏-moonlit-current) 开始。
 
 **完整版已包含演奏所需的采样、字体和界面素材。** 用 Godot 4.4.1 打开 `project.godot`，等待首次导入完成，按 F5 即可试奏。
 
 > 本项目所附的《原神》相关素材仅用于玩家二次创作和技术交流。项目的 GPLv3 许可适用于源代码，不涵盖第三方美术、录音、音乐、字体或商标。来源和署名不代表已获再分发许可。
-
-[快速开始](#快速开始) · [试奏示例曲](#试奏-moonlit-current) · [素材来源与署名](#素材来源与署名) · [开源许可与版权声明](#开源许可与版权声明)
 
 ## 2.0.3 更新
 
