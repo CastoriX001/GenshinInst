@@ -36,11 +36,40 @@ func _run() -> void:
 		choice.open()
 		await process_frame
 		assert(choice.layer != null and get_nodes_in_group("choice_overlay").size() == 1)
+		if choice == player.instrument_picker:
+			var scroll := get_first_node_in_group("choice_overlay").find_children("*", "ScrollContainer", true, false)[0] as ScrollContainer
+			await process_frame
+			scroll.scroll_vertical = 0
+			var point := scroll.get_global_rect().position + Vector2(30, 32)
+			var click := InputEventMouseButton.new()
+			click.button_index = MOUSE_BUTTON_LEFT
+			click.position = point
+			click.pressed = true
+			root.push_input(click, true)
+			var drag := InputEventMouseMotion.new()
+			drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+			drag.position = point - Vector2(0, 16)
+			drag.relative = Vector2(0, -16)
+			root.push_input(drag, true)
+			click.position = drag.position
+			click.pressed = false
+			root.push_input(click, true)
+			assert(choice.layer != null and scroll.scroll_vertical > 0)
 		choice.close()
 		await process_frame
 		assert(get_nodes_in_group("choice_overlay").is_empty())
 	var actions = player.drawer.get_node("HeaderActions")
 	assert(actions.get_child(0).get_global_rect().size.y == actions.get_child(1).get_global_rect().size.y)
+	for lang in ["en","zh_CN"]:
+		TranslationServer.set_locale(lang)
+		player._apply_language()
+		await process_frame
+		await process_frame
+		assert(player.fx_page.modules.size() == 6)
+		for tab in player.fx_page.modules:
+			assert(tab.position.y == 0 and tab.position.x + tab.size.x <= player.SETTINGS_WIDTH + 1)
+			tab.pressed.emit()
+			assert(player.fx_page.sections[player.fx_page.TAB_ORDER[tab.get_index()]].visible)
 	player.pages.current_tab = 0
 	await process_frame
 	player.language_picker.open()
@@ -63,6 +92,14 @@ func _run() -> void:
 	player._select_bank(0, true)
 	player.prefs.keys = player.prefs.letter_codes(player.prefs.DEFAULT_KEYS + player.prefs.PITCH_DEFAULTS)
 	player.delay_ms = 0
+	player.fx_page.scenes.item_selected.emit(player.rack.SCENES.keys().find("星海微光"))
+	var light_slot: int = player._strike(0, player.samples[0], 1.0, -18.0)
+	assert(player.shimmer_sends[light_slot].playing)
+	player._voice_gain(-26.0, light_slot)
+	assert(player.shimmer_sends[light_slot].volume_db == -26.0)
+	player.fx_page.scenes.item_selected.emit(0)
+	assert(not player.shimmer_sends[light_slot].playing and player.voices[light_slot].playing)
+	player._stop_slot(light_slot)
 	var saved_pitch = player.transpose
 	player._set_pitch(12)
 	player._assign("octave", 7)
@@ -174,9 +211,37 @@ func _run() -> void:
 	await process_frame
 	assert(player.practice.editor.get_global_rect().size.y > 24)
 	assert(player.practice.card.get_global_rect().end.y <= player.size.y * 0.27)
-	player.practice._layout_editor(0)
+	assert(player.practice.score_done.visible)
+	assert(player.practice.score_done.global_position.x >= player.practice.editor.get_global_rect().end.x)
+	player.practice.score_done.pressed.emit()
+	player.practice.tempo.get_line_edit().grab_focus()
+	player.practice._layout_editor(player.size.y * 0.56)
+	await process_frame
+	await process_frame
+	assert(player.practice.tempo_done.visible and not player.practice.score_row.visible)
+	assert(absf(player.practice.card.get_global_rect().end.y - player.size.y * 0.44) < 2)
+	player.practice.tempo_done.pressed.emit()
+	assert(player.practice.score_row.visible and not player.practice.score_done.visible)
 	player.practice.dismiss()
 	await create_timer(0.25).timeout
+	for locale in ["en", "zh_CN"]:
+		TranslationServer.set_locale(locale)
+		player.about.present()
+		await create_timer(0.25).timeout
+		assert(player.about.body.get_child_count() > 15)
+		assert(player.about.body.size.x <= player.about.scroll.size.x)
+		for row in player.about.body.get_children():
+			assert(row.size.x <= player.about.scroll.size.x)
+		player.about.dismiss()
+		await create_timer(0.2).timeout
+	player._animate_confirmation(true)
+	await create_timer(0.24).timeout
+	assert(player.confirmation.visible and player.exit_card.scale == Vector2.ONE)
+	shortcut.keycode = KEY_ESCAPE
+	player._input(shortcut)
+	await create_timer(0.2).timeout
+	assert(not player.confirmation.visible)
+	print("Keyboard, About, exit animation PASS")
 	print("Switch, missing notes, bindings and safe edges PASS")
 	player._stop_voices()
 	player.queue_free()

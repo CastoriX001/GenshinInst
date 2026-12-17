@@ -10,6 +10,9 @@ var selected := -1
 var item_count: int:
 	get: return entries.size()
 var layer: CanvasLayer
+var drag_distance := 0.0
+var scroll_origin := 0
+var dragging := false
 
 func _ready() -> void:
 	alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -65,7 +68,30 @@ func close() -> void:
 		layer.queue_free()
 		layer = null
 
+# Button captures the pointer until release, including touch-emulated mouse events.
+func _row_input(event: InputEvent, scroll: ScrollContainer) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			drag_distance = 0.0
+			scroll_origin = scroll.scroll_vertical
+			dragging = false
+		else:
+			_clear_drag.call_deferred()
+	elif event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
+		drag_distance -= event.relative.y
+		var distance := drag_distance
+		if dragging or absf(distance) >= scroll.scroll_deadzone:
+			dragging = true
+			scroll.scroll_vertical = scroll_origin + roundi(distance)
+
+
+func _clear_drag() -> void:
+	dragging = false
+
+
 func _choose(index: int) -> void:
+	if dragging:
+		return
 	close()
 	select(index)
 	item_selected.emit(index)
@@ -96,7 +122,7 @@ func open() -> void:
 	var below := start.y + size.y + 5
 	var room := view.y - below - 8
 	var above := start.y - 13
-	var height := minf(item_count * 42 + 14, maxf(room, above))
+	var height := minf(mini(item_count, 6) * 42 + 14, maxf(room, above))
 	var width := minf(view.x - 16, maxf(size.x, popup_width))
 	var y := below if room >= height else start.y - height - 5
 	panel.position = Vector2(clampf(start.x, 8, view.x - width - 8), y) * scale_factor
@@ -108,7 +134,7 @@ func open() -> void:
 	panel.material = glass
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.follow_focus = true
+	scroll.follow_focus = not OS.has_feature("mobile")
 	scroll.scroll_deadzone = 8
 	panel.add_child(scroll)
 	scroll.position = Vector2(6, 6)
@@ -120,6 +146,9 @@ func open() -> void:
 	scroll.add_child(list)
 	for i in item_count:
 		var row := Button.new()
+		row.gui_input.connect(_row_input.bind(scroll))
+		if OS.has_feature("mobile"):
+			row.focus_mode = Control.FOCUS_NONE
 		row.text = entries[i]
 		row.alignment = alignment
 		row.disabled = inactive.get(i, false)

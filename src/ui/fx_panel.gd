@@ -4,16 +4,21 @@ signal edited
 const Choice = preload("res://src/ui/glass_choice.gd")
 const Rack = preload("res://src/performance/performance_fx.gd")
 var rack: Rack
-var group := 0
+# Tone, modulation, time, space, octave tail and final width.
+const TAB_ORDER := [2, 3, 1, 0, 4, 5]
+var group: int = TAB_ORDER[0]
 var master := Button.new()
 var scenes := Choice.new()
 var save := Button.new()
-var tabs := TabBar.new()
+const Styles = preload("res://src/ui/drawer_theme.gd")
+var tab_styles := [Styles.tab_style(false), Styles.tab_style(true)]
+var tabs := HBoxContainer.new()
+var modules: Array[Button] = []
 var enabled := Button.new()
 var local := Choice.new()
 var sections: Array[VBoxContainer] = []
-var controls := [[],[],[],[]]
-var readings := [[],[],[],[]]
+var controls := []
+var readings := []
 var sync := Choice.new()
 var tempo := Label.new()
 var cap_note: Label
@@ -72,28 +77,23 @@ func build(model: Rack) -> void:
 		_changed()
 		save.text = "已保存"
 		notice.start(1.2))
-	tabs.focus_mode = FOCUS_NONE
-	tabs.tab_alignment = TabBar.ALIGNMENT_CENTER
-	tabs.add_theme_font_size_override("font_size", 16)
-	for state in ["tab_selected", "tab_unselected", "tab_hovered"]:
-		var tab := StyleBoxFlat.new()
-		tab.bg_color = Color.TRANSPARENT
-		tab.content_margin_left = 13
-		tab.content_margin_right = 13
-		tab.content_margin_top = 5
-		tab.content_margin_bottom = 8
-		tab.border_width_bottom = 2 if state == "tab_selected" else 1
-		tab.border_color = Color("#ffe4a8") if state == "tab_selected" else Color("#ffffff55")
-		tabs.add_theme_stylebox_override(state, tab)
-	tabs.add_theme_color_override("font_selected_color", Color("#ffe4a8"))
-	tabs.add_theme_color_override("font_unselected_color", Color("#d5e6eb"))
-	tabs.add_theme_color_override("font_hovered_color", Color.WHITE)
-	for caption in Rack.GROUPS:
-		tabs.add_tab(tr(caption))
-	tabs.tab_changed.connect(func(index):
-		group = index
-		refresh())
+	tabs.add_theme_constant_override("separation", 0)
+	tabs.draw.connect(_draw_module_bar)
+	tabs.sort_children.connect(tabs.queue_redraw)
 	add_child(tabs)
+	for i in Rack.GROUPS.size():
+		var tab := Button.new()
+		tab.focus_mode = FOCUS_NONE
+		tab.size_flags_horizontal = SIZE_EXPAND_FILL
+		tab.custom_minimum_size.y = 42
+		tab.add_theme_font_size_override("font_size", 14)
+		tab.pressed.connect(_select_group.bind(i))
+		tabs.add_child(tab)
+		modules.append(tab)
+		controls.append([])
+		readings.append([])
+	for position in TAB_ORDER.size():
+		tabs.move_child(modules[TAB_ORDER[position]], position)
 	var sub := _row(self)
 	_button(sub,enabled,"",96)
 	enabled.toggle_mode = true
@@ -157,6 +157,34 @@ func build(model: Rack) -> void:
 	cap_note = _label(sections[1],"* 回声间隔上限为 1500 ms")
 	_label(sections[2],"增益 dB   ·   频率 Hz")
 	_label(sections[0],"衰减时间为估算值")
+	_label(sections[4],"仅对混响尾音升高八度")
+	_label(sections[5],"声道延迟为零时保留左右声道同步")
+
+func _select_group(index: int) -> void:
+	group = index
+	refresh()
+
+
+func _draw_module_bar() -> void:
+	if modules.is_empty() or rack.state.is_empty():
+		return
+	if rack.state.master:
+		for i in modules.size():
+			if rack.state.on[i]:
+				var point := Vector2(modules[i].get_rect().get_center().x, 5)
+				tabs.draw_circle(point, 2.4, Color("#94ffe3"), true, -1, true)
+
+
+func _style_module(index: int) -> void:
+	var tab := modules[index]
+	tab.text = tr(Rack.GROUPS[index])
+	var selected := index == group
+	for key in ["normal", "hover", "pressed", "hover_pressed"]:
+		tab.add_theme_stylebox_override(key, tab_styles[int(selected)])
+	tab.add_theme_color_override("font_color", Color("#ffe4a8") if selected else Color("#d5e6eb"))
+	tab.add_theme_color_override("font_hover_color", Color("#fff0c8") if selected else Color.WHITE)
+	tab.add_theme_color_override("font_pressed_color", Color("#ffe4a8"))
+
 
 func _changed() -> void:
 	refresh()
@@ -208,8 +236,9 @@ func refresh() -> void:
 	local.set_item_disabled(local.item_count-1,true)
 	local.select(s.local[group] if s.local[group] >= 0 else local.item_count-1)
 	for i in Rack.GROUPS.size():
-		tabs.set_tab_title(i, ("• " if s.on[i] else "") + tr(Rack.GROUPS[i]))
+		_style_module(i)
 		sections[i].visible = i == group
+	tabs.queue_redraw()
 	_update_readings()
 
 func _update_readings() -> void:

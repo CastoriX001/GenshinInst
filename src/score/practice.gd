@@ -19,6 +19,11 @@ var score_waiting := false
 var ios_poll := 0.0
 var keyboard_ratio := -1.0
 var last_view := Vector2.ZERO
+var score_row := HBoxContainer.new()
+var footer := HBoxContainer.new()
+var score_done: Button
+var tempo_done: Button
+var editing_tempo := false
 var compact_hide: Array[Control] = []
 var center := CenterContainer.new()
 var card := PanelContainer.new()
@@ -142,7 +147,7 @@ func _ready() -> void:
 	help.add_theme_constant_override("line_spacing", 3)
 	help.add_theme_color_override("font_color", Color("#d2e4e5"))
 	content.add_child(help)
-	compact_hide.assign([ornament, help])
+	compact_hide.assign([header, ornament, help, message])
 
 	var field := styles.box(Color("#0e2b40aa"), 12, Color("#85a9b877"))
 	field.set_content_margin_all(15)
@@ -169,12 +174,19 @@ func _ready() -> void:
 	editor.add_theme_font_size_override("font_size", 18)
 	editor.text_changed.connect(_show_score_info)
 	editor.text_set.connect(_clear_error)
-	content.add_child(editor)
+	score_row.size_flags_vertical = SIZE_EXPAND_FILL
+	score_row.add_theme_constant_override("separation", 12)
+	content.add_child(score_row)
+	editor.size_flags_horizontal = SIZE_EXPAND_FILL
+	score_row.add_child(editor)
+	score_done = _button("确定", _finish_input, true)
+	score_done.custom_minimum_size.x = 100
+	score_done.hide()
+	score_row.add_child(score_done)
 	message.custom_minimum_size.y = 22
 	message.clip_text = true
 	message.add_theme_color_override("font_color", Color("#ffcf99"))
 	content.add_child(message)
-	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 16)
 	content.add_child(footer)
 	var speed_label := Label.new()
@@ -199,6 +211,10 @@ func _ready() -> void:
 	footer.add_child(spacer)
 	footer.add_child(_button("自动演奏", _start.bind(true)))
 	footer.add_child(_button("开始跟练", _start, true))
+	tempo_done = _button("确定", _finish_input, true)
+	tempo_done.custom_minimum_size.x = 100
+	tempo_done.hide()
+	footer.add_child(tempo_done)
 	picker.access = FileDialog.ACCESS_FILESYSTEM
 	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	update_filters()
@@ -292,6 +308,15 @@ func warm_up() -> void:
 		modulate.a = 1.0
 
 
+func _finish_input() -> void:
+	if editing_tempo:
+		tempo.apply()
+	editor.release_focus()
+	tempo.get_line_edit().release_focus()
+	DisplayServer.virtual_keyboard_hide()
+	_layout_editor(0)
+
+
 func _fit_keyboard() -> void:
 	var height := DisplayServer.virtual_keyboard_get_height() / maxf(0.01, get_screen_transform().get_scale().y)
 	if keyboard_ratio >= 0:
@@ -301,21 +326,31 @@ func _fit_keyboard() -> void:
 func _layout_editor(height: float) -> void:
 	if size.y < 1 or size.x < 1:
 		return
-	height = clampf(height, 0, size.y * 0.74)
-	if is_equal_approx(keyboard_height, height) and size == last_view:
+	height = clampf(height, 0, size.y * 0.90)
+	var compact := height >= 1
+	var bpm := compact and tempo.get_line_edit().has_focus()
+	if is_equal_approx(keyboard_height, height) and size == last_view and bpm == editing_tempo:
 		return
 	last_view = size
 	keyboard_height = height
+	editing_tempo = bpm
 	for item in compact_hide:
-		item.visible = height < 1
+		item.visible = not compact
+	score_row.visible = not bpm
+	score_done.visible = compact and not bpm
+	footer.visible = not compact or bpm
+	for item in footer.get_children():
+		item.visible = not compact or item == tempo
+	tempo_done.visible = bpm
+	tempo.size_flags_horizontal = SIZE_EXPAND_FILL if bpm else SIZE_FILL
 	var available := size.y - height
-	var factor := minf(1.0, minf(size.x / 692.0, available / (248.0 if height > 0 else 458.0)))
+	var bar_height := 82.0 if bpm else 104.0
+	var factor := minf(1.0, minf(size.x / 692.0, available / (bar_height if compact else 458.0)))
 	center.scale = Vector2.ONE * factor
 	center.offset_right = size.x / factor - size.x
-	center.offset_bottom = available / factor - size.y
-	var content := card.get_child(0) as VBoxContainer
-	content.add_theme_constant_override("separation", 4 if height > 0 else 12)
-	card.custom_minimum_size.y = clampf(available / factor - 8, 220, 442)
+	center.offset_top = maxf(0, available - bar_height * factor) if compact else 0.0
+	center.offset_bottom = center.offset_top + (available - center.offset_top) / factor - size.y
+	card.custom_minimum_size.y = bar_height if compact else 442.0
 	editor.adjust_viewport_to_caret.call_deferred()
 
 
@@ -345,9 +380,7 @@ func _gui_input(event: InputEvent) -> void:
 		if not card.get_global_rect().has_point(event.global_position):
 			accept_event()
 			if OS.has_feature("mobile"):
-				editor.release_focus()
-				tempo.get_line_edit().release_focus()
-				DisplayServer.virtual_keyboard_hide()
+				_finish_input()
 			else:
 				dismiss()
 

@@ -4,6 +4,29 @@ const INK := Color("#334959")
 const TEAL := Color("#287872")
 const PAPER := Color("#fffaf0")
 
+class SelectedTab extends StyleBox:
+	func _draw(canvas: RID, area: Rect2) -> void:
+		var top := area.position
+		var end := area.end
+		var clear := Color("#ffe4a800")
+		var gold := Color("#ffe4a842")
+		RenderingServer.canvas_item_add_polygon(canvas, PackedVector2Array([
+			top, Vector2(end.x, top.y), end, Vector2(top.x, end.y)
+		]), PackedColorArray([clear, clear, gold, gold]))
+		RenderingServer.canvas_item_add_rect(canvas,
+			Rect2(top.x, end.y - 3, area.size.x, 3), Color("#ffe5a6"))
+
+
+static func tab_style(selected: bool) -> StyleBox:
+	if selected:
+		return SelectedTab.new()
+	var tab := box(Color.TRANSPARENT, 0)
+	tab.border_width_bottom = 1
+	tab.border_color = Color("#fffaf055")
+	tab.content_margin_bottom = 0
+	return tab
+
+
 static func box(color: Color, radius: int, border := Color.TRANSPARENT) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
@@ -56,9 +79,7 @@ static func apply(panel: Panel) -> void:
 	page.content_margin_top = 24
 	theme.set_stylebox("panel", "TabContainer", page)
 	for state in ["tab_selected", "tab_unselected", "tab_hovered"]:
-		var tab := box(Color.TRANSPARENT, 0)
-		tab.border_width_bottom = 3 if state == "tab_selected" else 1
-		tab.border_color = Color("#ffe5a6") if state == "tab_selected" else Color("#fffaf055")
+		var tab := tab_style(state == "tab_selected")
 		tab.content_margin_left = 17
 		tab.content_margin_right = 17
 		tab.content_margin_top = 7

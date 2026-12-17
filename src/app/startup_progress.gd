@@ -7,6 +7,12 @@ const NOTICE := [
 	"GenshinInst 是基于《原神》乐器演奏玩法创作的玩家二次创作项目，属于非官方、非盈利性质的开源项目，",
 	"与米哈游及其关联方无任何官方关系。项目仅用于学习、交流与分享，相关游戏名称、音频、美术及素材版权均归原权利人所有。"
 ]
+const NOTICE_EN := [
+	"GenshinInst is a free, open-source fan project inspired by the instruments in Genshin Impact.",
+	"It is for learning and sharing and has no official connection to miHoYo or its affiliates.",
+	"All game names, audio, artwork and other assets belong to their respective owners."
+]
+var english := false
 var elapsed := 0.0
 var loaded := false
 var closing := false
@@ -92,6 +98,11 @@ func _draw() -> void:
 	if alpha > 0:
 		var unit := minf(size.x/1920.0, size.y/1080.0)
 		var points := maxi(10, roundi(unit*24))
-		for i in NOTICE.size():
-			var y := size.y - (92 - 45*i)*unit
-			draw_string(FONT, Vector2(0,y), NOTICE[i], HORIZONTAL_ALIGNMENT_CENTER, size.x, points, Color(0.4,0.4,0.4,alpha))
+		var lines := NOTICE_EN if english else NOTICE
+		var widest := 0.0
+		for line in lines:
+			widest = maxf(widest, FONT.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x)
+		points = maxi(1, floori(points * minf(1.0, size.x * 0.92 / maxf(1, widest))))
+		for i in lines.size():
+			var y := size.y - (47 + 40 * (lines.size() - i - 1)) * unit
+			draw_string(FONT, Vector2(0,y), lines[i], HORIZONTAL_ALIGNMENT_CENTER, size.x, points, Color(0.4,0.4,0.4,alpha))

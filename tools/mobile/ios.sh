@@ -12,6 +12,11 @@ __attribute__((constructor)) static void setup_background_picker() {
 }
 CPP
 fi
+# The native launch screen precedes Godot's own splash setting.
+splash="$target/Images.xcassets/SplashImage.imageset"
+for scale in 2 3; do
+    cp "$(dirname "$0")/../../art/boot/blank.png" "$splash/splash@${scale}x.png"
+done
 plist="$target/GenshinInst-Info.plist"
 plutil -replace NSPhotoLibraryUsageDescription -string '选择一张照片作为乐器演奏背景。' "$plist"
 for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do

@@ -6,12 +6,13 @@ const Banks = preload("res://src/performance/instruments.gd")
 func _ready() -> void:
 	# Only load the intro up front. Load scene dependencies and the initial bank
 	# concurrently, but instantiate controls and audio players on the main thread.
+	var prefs := preload("res://src/app/preferences.gd").new()
 	var intro: Control = load("res://src/app/startup_progress.gd").new()
+	intro.set("english", prefs.config.get_value("player", "language", "zh_CN") == "en")
 	add_child(intro)
 	if DisplayServer.get_name() != "headless":
 		await RenderingServer.frame_post_draw
 		await get_tree().process_frame
-	var prefs := preload("res://src/app/preferences.gd").new()
 	var index := Banks.saved_index(prefs.config.get_value("player", "bank", "lyre"))
 	var pending := PackedStringArray([SCENE])
 	for path in Banks.bank_paths(index):

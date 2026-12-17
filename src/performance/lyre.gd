@@ -28,6 +28,7 @@ var limiter: AudioEffectHardLimiter
 var capture: BackBufferCopy
 var fx_page := preload("res://src/ui/fx_panel.gd").new()
 var sends: Array[AudioStreamPlayer] = []
+var shimmer_sends: Array[AudioStreamPlayer] = []
 var ready_to_save := false
 var quitting := false
 var original_auto_quit := true
@@ -115,6 +116,8 @@ var pedal := Button.new()
 var pedal_slots := {}
 var pedal_held := false
 var pedal_latched := false
+var exit_card := PanelContainer.new()
+var exit_motion: Tween
 var confirmation := ColorRect.new()
 var releases := {}
 var drawer_margin := 0.0
@@ -159,10 +162,6 @@ func _ready() -> void:
 		voice.bus = &"Instruments"
 		add_child(voice)
 		voices.append(voice)
-		var send := AudioStreamPlayer.new()
-		send.bus = rack.SEND
-		add_child(send)
-		sends.append(send)
 	_save_timer_setup()
 	effects.bus = &"Effects"
 	add_child(effects)
@@ -459,12 +458,10 @@ func _build_toolbar() -> void:
 	fx_page.name = "效果器"
 	pages.add_child(fx_page)
 	fx_page.build(rack)
+	rack.sends_changed.connect(func():
+		_sync_sends(sends, rack.SEND, rack.echoing)
+		_sync_sends(shimmer_sends, rack.SHIMMER, rack.shimmering))
 	fx_page.edited.connect(func():
-		if not rack.echoing:
-			for send in sends:
-				send.stop()
-		else:
-			_sync_echo_sends()
 		if ready_to_save:
 			save_timer.start())
 	pages.tab_changed.connect(func(_index):
@@ -799,19 +796,20 @@ func _build_general(content: VBoxContainer) -> void:
 	var center := CenterContainer.new()
 	confirmation.add_child(center)
 	center.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	var card := PanelContainer.new()
+	var card := exit_card
+	card.resized.connect(func(): card.pivot_offset = card.size / 2)
 	center.add_child(card)
 	styles.modal_card(card)
 	var column := VBoxContainer.new()
 	card.add_child(column)
 	column.add_theme_constant_override("separation", 17)
 	var title := Label.new()
-	title.text = "退出游戏"
+	title.text = "结束演奏" if OS.get_name() == "iOS" else "退出游戏"
 	title.add_theme_font_size_override("font_size", 23)
 	column.add_child(title)
 	column.add_child(styles.modal_rule())
 	var prompt := Label.new()
-	prompt.text = "确定结束演奏并退出游戏？"
+	prompt.text = "确定结束演奏并返回标题页？" if OS.get_name() == "iOS" else "确定结束演奏并退出游戏？"
 	column.add_child(prompt)
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 14)
@@ -823,11 +821,10 @@ func _build_general(content: VBoxContainer) -> void:
 		buttons.add_child(button)
 		styles.modal_action(button,button == confirm)
 	cancel.text = "取消"
-	confirm.text = "退出"
-	cancel.pressed.connect(confirmation.hide)
+	confirm.text = "结束演奏" if OS.get_name() == "iOS" else "退出"
+	cancel.pressed.connect(_animate_confirmation.bind(false))
 	exit.pressed.connect(func():
-		_release_inputs()
-		confirmation.show()
+		_animate_confirmation(true)
 		cancel.grab_focus())
 	confirm.pressed.connect(_quit_game)
 
@@ -925,7 +922,9 @@ func _build_layout_page() -> void:
 func _release_bank() -> void:
 	# Leave the existing playback cursors intact. Only replace occupied slots.
 	for slot in voices.size():
-		for pool in [voices, sends]:
+		for pool in [voices, sends, shimmer_sends]:
+			if pool.is_empty():
+				continue
 			var old: AudioStreamPlayer = pool[slot]
 			if not old.playing:
 				continue
@@ -955,22 +954,46 @@ func _stop_voices(include_releases := true) -> void:
 	fades.clear()
 	for voice in voices:
 		voice.stop()
-	for send in sends:
-		send.stop()
-		send.stream = null
+	for pool in [sends, shimmer_sends]:
+		for send in pool:
+			send.stop()
+			send.stream = null
 	sustained_slots.clear()
 	pedal_slots.clear()
 
-func _sync_echo_sends() -> void:
-	if not rack.echoing:
+
+func _ensure_sends(pool: Array[AudioStreamPlayer], target: StringName) -> void:
+	if not pool.is_empty():
 		return
 	for slot in voices.size():
-		if not voices[slot].playing or sends[slot].playing:
-			continue
-		sends[slot].stream = voices[slot].stream
-		sends[slot].pitch_scale = voices[slot].pitch_scale
-		sends[slot].volume_db = voices[slot].volume_db
-		sends[slot].play(voices[slot].get_playback_position())
+		var send := AudioStreamPlayer.new()
+		send.bus = target
+		add_child(send)
+		pool.append(send)
+
+
+func _sync_sends(pool: Array[AudioStreamPlayer], target: StringName, active: bool) -> void:
+	if not active:
+		for send in pool:
+			send.stop()
+			send.stream = null
+		for old in releases.keys():
+			if old.bus == target:
+				releases[old].kill()
+				_end_release(old)
+		return
+	_ensure_sends(pool, target)
+	for slot in voices.size():
+		if voices[slot].playing and not pool[slot].playing:
+			_play_send(pool[slot], voices[slot], voices[slot].get_playback_position())
+
+
+func _play_send(send: AudioStreamPlayer, voice: AudioStreamPlayer, position := 0.0) -> void:
+	send.stream = voice.stream
+	send.pitch_scale = voice.pitch_scale
+	send.volume_db = voice.volume_db
+	send.play(position)
+
 
 func _build_instrument_page() -> void:
 	var page := VBoxContainer.new()
@@ -1793,13 +1816,18 @@ func _fade_voice(slot: int, duration: float, wait := 0.0, sf_envelope := false) 
 
 func _voice_gain(db: float, slot: int) -> void:
 	voices[slot].volume_db = db
-	if sends[slot].playing:
+	if rack.echoing and not sends.is_empty():
 		sends[slot].volume_db = db
+	if rack.shimmering and not shimmer_sends.is_empty():
+		shimmer_sends[slot].volume_db = db
 
 func _stop_slot(slot: int) -> void:
 	fades.erase(slot)
 	voices[slot].stop()
-	sends[slot].stop()
+	if not sends.is_empty():
+		sends[slot].stop()
+	if not shimmer_sends.is_empty():
+		shimmer_sends[slot].stop()
 
 
 func _strike(pad: int, sample: AudioStream, pitch: float, level: float) -> int:
@@ -1817,11 +1845,9 @@ func _strike(pad: int, sample: AudioStream, pitch: float, level: float) -> int:
 	voice.volume_db = level
 	voice.play()
 	if rack.echoing:
-		var send := sends[slot]
-		send.stream = sample
-		send.pitch_scale = pitch
-		send.volume_db = level
-		send.play()
+		_play_send(sends[slot], voice)
+	if rack.shimmering:
+		_play_send(shimmer_sends[slot], voice)
 	if voices[other].playing or fades.has(other):
 		_fade_voice(other, 0.018)
 	return slot
@@ -1905,7 +1931,7 @@ func _pointer(source: String, point: Vector2, pressed: bool, dragging := false) 
 func _input(event: InputEvent) -> void:
 	if confirmation.visible:
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-			confirmation.hide()
+			_animate_confirmation(false)
 			get_viewport().set_input_as_handled()
 		return
 	if pedal_held and event is InputEventKey and not event.pressed:
@@ -1985,10 +2011,31 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
 		_pointer("mouse", event.position, true, true)
 
+func _animate_confirmation(opening: bool) -> void:
+	if quitting:
+		return
+	if exit_motion:
+		exit_motion.kill()
+	if opening:
+		_release_inputs()
+		confirmation.modulate.a = 0.0
+		exit_card.scale = Vector2.ONE * 0.94
+		confirmation.show()
+	var duration := 0.2 if opening else 0.16
+	exit_motion = create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC)
+	exit_motion.set_ease(Tween.EASE_OUT if opening else Tween.EASE_IN)
+	exit_motion.tween_property(confirmation, "modulate:a", 1.0 if opening else 0.0, duration)
+	exit_motion.tween_property(exit_card, "scale", Vector2.ONE if opening else Vector2.ONE * 0.96, duration)
+	if not opening:
+		exit_motion.chain().tween_callback(confirmation.hide)
+
+
 func _quit_game() -> void:
 	if quitting:
 		return
 	quitting = true
+	if exit_motion:
+		exit_motion.kill()
 	_save()
 	set_process_input(false)
 	practice.set_process(false)
@@ -1996,8 +2043,40 @@ func _quit_game() -> void:
 	input_generation += 1
 	effects.stop()
 	_stop_voices()
-	# The audio thread releases playback references on subsequent mix cycles.
+	if OS.get_name() == "iOS":
+		var curtain := ColorRect.new()
+		curtain.color = Color("#102f40")
+		add_child(curtain)
+		curtain.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		curtain.z_index = 100
+		var center := CenterContainer.new()
+		curtain.add_child(center)
+		center.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		var column := VBoxContainer.new()
+		center.add_child(column)
+		column.add_theme_constant_override("separation", 24)
+		var logo := TextureRect.new()
+		logo.texture = preload("res://art/boot/about_title.svg")
+		logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		logo.custom_minimum_size = Vector2(340, 124)
+		column.add_child(logo)
+		var restart := Button.new()
+		restart.text = "重新开始演奏"
+		restart.custom_minimum_size.y = 46
+		preload("res://src/ui/drawer_theme.gd").modal_action(restart, true)
+		column.add_child(restart)
+		restart.pressed.connect(get_tree().reload_current_scene)
+		process_mode = Node.PROCESS_MODE_DISABLED
+		curtain.process_mode = Node.PROCESS_MODE_ALWAYS
+		return
+	# Allow the audio thread to release playback references without a screen transition.
 	await get_tree().create_timer(0.15).timeout
+	if OS.get_name() == "Android" and FileAccess.file_exists("user://.photo-ready"):
+		var request := FileAccess.open("user://.exit-request", FileAccess.WRITE)
+		if request:
+			request.close()
+			await get_tree().create_timer(0.2).timeout
 	get_tree().quit()
 
 func _notification(what: int) -> void:

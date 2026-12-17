@@ -19,7 +19,10 @@ public class PhotoApp extends GodotApp {
         output = new File(getFilesDir(), "picked-background.png");
         observer = new FileObserver(getFilesDir().getPath(), FileObserver.CLOSE_WRITE) {
             public void onEvent(int event, String name) {
-                if (".photo-request".equals(name))
+                if (".exit-request".equals(name)) {
+                    new File(getFilesDir(), name).delete();
+                    runOnUiThread(PhotoApp.this::finishAndRemoveTask);
+                } else if (".photo-request".equals(name))
                     runOnUiThread(PhotoApp.this::pick);
             }
         };
