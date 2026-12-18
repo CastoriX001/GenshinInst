@@ -2,6 +2,8 @@ extends RefCounted
 
 # Chinese UI strings are the source keys. See docs/GLOSSARY.md.
 const EN := {
+	"教程": "Guide",
+	"试听": "Listen",
 	"GenshinInst 是由 [@西贝咕咕咕](https://space.bilibili.com/323632218) 开发的二次创作项目，灵感源自《原神》中的乐器演奏玩法。": "GenshinInst is a fan project by [@西贝咕咕咕](https://space.bilibili.com/323632218), inspired by the playable instruments in Genshin Impact.",
 	"本项目内全部 10 件乐器及沃雅妮莎人声的演奏音频版权归属米哈游（miHoYo / HoYoverse），本项目的音源文件均来自星宇（StarryCosmosPiano）制作与维护的 Genshin Impact Instrument SoundFont 项目。": "The recordings of all 10 instruments and Vodyanitsa’s voice belong to miHoYo / HoYoverse. The samples come from Genshin Impact Instrument SoundFont, created and maintained by StarryCosmosPiano.",
 	"音源项目仓库 [Genshin-Impact-Instrument-SoundFont](https://github.com/StarryCosmosPiano/Genshin-Impact-Instrument-SoundFont)": "SoundFont Project [Genshin-Impact-Instrument-SoundFont](https://github.com/StarryCosmosPiano/Genshin-Impact-Instrument-SoundFont)",

@@ -31,6 +31,12 @@ var start_offset := 0.0
 var dragged := false
 var closing := false
 var title_cache := {}
+var guide_start := -1
+var guide_keyboard := false
+var guide_english := false
+var hint: Label
+var rings: Array[Panel] = []
+var pulse: Tween
 
 
 func _ready() -> void:
@@ -90,7 +96,7 @@ func _ready() -> void:
 	var hint_text := "左右滑动"
 	if not OS.has_feature("mobile"):
 		hint_text += "   ·   Q / E 切换   ·   空格确认"
-	var hint := _label(hint_text, 13, MUTED, Rect2(300, 500, 360, 22))
+	hint = _label(hint_text, 13, MUTED, Rect2(300, 500, 360, 22))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	stage.add_child(hint)
 	hide()
@@ -128,7 +134,56 @@ func _layout_stage() -> void:
 	stage.position = (size - DESIGN_SIZE * factor) * 0.5
 
 
+func begin_guide(keyboard: bool, english: bool) -> void:
+	guide_keyboard = keyboard
+	guide_english = english
+	hint.hide()
+	confirm_button.text = "Preview" if english else "试听"
+	for rect in [Rect2(49,132,72,72), Rect2(839,132,72,72), Rect2(372,445,216,56)]:
+		var ring := Panel.new()
+		ring.mouse_filter = MOUSE_FILTER_IGNORE
+		ring.position = rect.position
+		ring.size = rect.size
+		ring.add_theme_stylebox_override("panel", Styles.box(Color.TRANSPARENT, 24, GOLD))
+		stage.add_child(ring)
+		rings.append(ring)
+	pulse = create_tween().set_loops().set_trans(Tween.TRANS_SINE)
+	for alpha in [0.35, 1.0]:
+		pulse.tween_method(func(value: float):
+			for ring in rings:
+				ring.modulate.a = value, 1.35 - alpha, alpha, 0.65)
+
+
+func end_guide() -> void:
+	if pulse:
+		pulse.kill()
+	for ring in rings:
+		ring.queue_free()
+	rings.clear()
+	guide_start = -1
+	hint.show()
+	confirm_button.text = "使用音源"
+	description.remove_theme_color_override("font_color")
+
+
+func _guide_selection() -> void:
+	var changed := target != guide_start
+	for i in rings.size():
+		rings[i].visible = (i == 2) == changed
+	description.add_theme_color_override("font_color", GOLD)
+	if changed:
+		if guide_keyboard:
+			description.text = "Press Space or Enter to hear one note. Your instrument stays the same." if guide_english else "按空格或回车试听一个音符。教程会保留原来的乐器。"
+		else:
+			description.text = "Tap Preview to hear one note. Your instrument stays the same." if guide_english else "轻点「试听」，听一个音符。教程会保留原来的乐器。"
+	elif guide_keyboard:
+		description.text = "Use ← → or Q and E to choose another instrument. You can also drag or click the arrows." if guide_english else "按方向键 ← → 或 Q、E 换一件乐器。也可以拖动轮盘或点击两侧箭头。"
+	else:
+		description.text = "Swipe left or right, or tap either arrow to choose another instrument." if guide_english else "左右滑动轮盘，或轻点两侧箭头，选一件不同的乐器。"
+
+
 func present(index: int) -> void:
+	guide_start = -1 if rings.is_empty() else index
 	if transition:
 		transition.kill()
 	closing = false
@@ -152,7 +207,7 @@ func warm_up(index: int) -> void:
 	_set_offset(float(index))
 	description.text = Instruments.BANKS[index].description.replace("\n", "")
 	_set_description_blend(1.0)
-	confirm_button.disabled = false
+	confirm_button.disabled = target == guide_start
 	modulate.a = 0.001
 	show()
 	await get_tree().process_frame
@@ -202,7 +257,7 @@ func step(direction: int) -> void:
 
 
 func _confirm() -> void:
-	if not closing and not _moving():
+	if not closing and not _moving() and target != guide_start:
 		confirmed.emit(posmod(target, icons.size()))
 		dismiss()
 
@@ -236,9 +291,12 @@ func _set_offset(value: float) -> void:
 
 func _reveal_description() -> void:
 	var spec: Dictionary = Instruments.BANKS[target]
-	description.text = spec.description.replace("\n", "")
+	if guide_start >= 0:
+		_guide_selection()
+	else:
+		description.text = spec.description.replace("\n", "")
 	_animate_description(true)
-	confirm_button.disabled = false
+	confirm_button.disabled = target == guide_start
 
 
 func _animate_description(reveal: bool) -> void:
@@ -351,14 +409,21 @@ func _gui_input(event: InputEvent) -> void:
 		_pointer_drag(event.index, event.position)
 
 
+func cancel_drag() -> void:
+	if pointer != -2:
+		_pointer_button(pointer, Vector2.ZERO, false, true)
+
+
 func _pointer_button(id: int, point: Vector2, pressed: bool, canceled := false) -> void:
 	var local := (point - stage.position) / stage.scale.x
-	if pressed and pointer == -2 and Rect2(128, 60, 704, 258).has_point(local):
+	if pressed and not canceled and pointer == id:
+		cancel_drag()
+	if pressed and not canceled and pointer == -2 and Rect2(128, 60, 704, 258).has_point(local):
 		pointer = id
 		origin = local
 		start_offset = offset
 		dragged = false
-	elif not pressed and pointer == id:
+	elif (not pressed or canceled) and pointer == id:
 		pointer = -2
 		if dragged:
 			dragged = false

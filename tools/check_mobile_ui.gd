@@ -3,6 +3,24 @@ extends SceneTree
 func _initialize() -> void:
 	_run.call_deferred()
 
+func _touch(player, index: int, position: Vector2, down: bool, canceled := false) -> void:
+	var event := InputEventScreenTouch.new()
+	event.index = index
+	event.position = position
+	event.pressed = down
+	event.canceled = canceled
+	player._input(event)
+
+
+func _click_at(point: Vector2) -> void:
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		event.position = point
+		root.push_input(event, true)
+
+
 func _run() -> void:
 	var player = load("res://lyre.tscn").instantiate()
 	root.add_child(player)
@@ -14,15 +32,54 @@ func _run() -> void:
 	shortcut.keycode = KEY_ESCAPE
 	shortcut.pressed = true
 	player._input(shortcut)
-	assert(player.panel_open)
+	assert(player.panel_open and not OS.low_processor_usage_mode)
 	player._input(shortcut)
 	assert(not player.panel_open)
 	await create_timer(0.24).timeout
+	assert(OS.low_processor_usage_mode)
+	var button: Vector2 = player.performance_lock.get_global_rect().get_center()
+	_click_at(button)
+	assert(player.performance_lock.button_pressed)
+	_click_at(button)
+	assert(player.restore_visible and player.performance_lock.button_pressed)
+	await create_timer(0.35).timeout
+	_click_at(Vector2(player.size.x - 2, 2))
+	assert(player.performance_lock.button_pressed)
+	_click_at(button)
+	assert(not player.performance_lock.button_pressed)
+	await create_timer(0.32).timeout
+	_click_at(button)
+	await create_timer(0.35).timeout
+	for down in [true, false]:
+		_touch(player, 0, button, down)
+	assert(player.restore_visible and player.performance_lock.button_pressed)
+	for down in [true, false]:
+		_touch(player, 0, button, down)
+	assert(not player.performance_lock.button_pressed)
+	await create_timer(0.32).timeout
+	assert(player.bank_preview.stream == null)
 	player._show_instrument_selector()
 	shortcut.keycode = KEY_SPACE
 	player._input(shortcut)
 	assert(player.instrument_selector.closing and not player.pedal_held)
 	await create_timer(0.22).timeout
+	assert(player.bank_preview.stream == player.samples[player.active_pads[player.active_pads.size() >> 1]])
+	var previous: int = player.bank
+	player._select_bank(previous + 1)
+	while player.loading_index >= 0:
+		await process_frame
+	assert(player.bank != previous and player.bank_preview.stream == player.samples[player.active_pads[player.active_pads.size() >> 1]])
+	player._select_bank(previous, true)
+	var horn := preload("res://src/performance/instruments.gd").saved_index("horn")
+	player._preview_bank(horn)
+	await create_timer(0.30).timeout
+	assert(player.bank_preview.playing)
+	player._preview_bank(horn)
+	await create_timer(0.32).timeout
+	assert(player.bank_preview.playing)
+	await create_timer(0.36).timeout
+	assert(not player.bank_preview.playing)
+	print("Two-step restore and short horn previews PASS")
 	player.drawer.show()
 	player._position_drawer(1.0)
 	player.pages.current_tab = player.pages.get_tab_count() - 2
@@ -39,6 +96,8 @@ func _run() -> void:
 		if choice == player.instrument_picker:
 			var scroll := get_first_node_in_group("choice_overlay").find_children("*", "ScrollContainer", true, false)[0] as ScrollContainer
 			await process_frame
+			assert(scroll.size.y > 6 * 42 + 2 and scroll.size.y <= 10 * 42 + 2)
+			assert(root.get_visible_rect().encloses(scroll.get_global_rect()))
 			scroll.scroll_vertical = 0
 			var point := scroll.get_global_rect().position + Vector2(30, 32)
 			var click := InputEventMouseButton.new()
@@ -72,9 +131,41 @@ func _run() -> void:
 			assert(player.fx_page.sections[player.fx_page.TAB_ORDER[tab.get_index()]].visible)
 	player.pages.current_tab = 0
 	await process_frame
+	player.panel_open = true
+	var touch_pad: int = player.active_pads.back()
+	var touch_point: Vector2 = player.centers[touch_pad]
+	assert(not player._over_control(touch_point))
+	_touch(player, 2, touch_point, true)
+	_touch(player, 3, touch_point, true)
+	assert(player.held[touch_pad] == 2)
 	player.language_picker.open()
 	assert(player.language_picker.layer != null)
+	_touch(player, 2, touch_point, false)
+	assert(player.held[touch_pad] == 1)
+	_touch(player, 3, touch_point, true, true)
+	assert(player.held[touch_pad] == 0)
 	player.language_picker.close()
+	_touch(player, 2, touch_point, true)
+	assert(player.held[touch_pad] == 1)
+	_touch(player, 2, Vector2(12,12), true)
+	assert(player.held[touch_pad] == 0)
+	_touch(player, 2, touch_point, true)
+	assert(player.held[touch_pad] == 1)
+	player._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	assert(player.owners.is_empty() and player.control_pointers.is_empty())
+	var glide := InputEventScreenDrag.new()
+	glide.index = 2
+	glide.position = touch_point
+	player._input(glide)
+	assert(player.held[touch_pad] == 0)
+	_touch(player, 2, touch_point, true)
+	glide.position = player.centers[player.active_pads[-2]]
+	player._input(glide)
+	assert(player.held[touch_pad] == 0 and player.held[player.active_pads[-2]] == 1)
+	_touch(player, 2, glide.position, false)
+	assert(player.owners.is_empty())
+	player.panel_open = false
+	print("Multi-touch, overlay release, cancellation, pointer reuse and resume PASS")
 	player.pages.current_tab = 1
 	await process_frame
 	var slider_x = player.sliders.safe_margin.get_global_rect().position.x

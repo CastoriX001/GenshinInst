@@ -1,5 +1,10 @@
 extends Control
 
+signal leaving
+
+var welcome_logo: TextureRect
+var transfer := 0.0
+
 const TITLE := preload("res://art/boot/title_layers.svg")
 const GLYPHS := [[0, 484, 78], [484, 234, 529], [718, 278, 743], [996, 282, 981], [1278, 286, 1183], [1564, 134, 1459], [1698, 375, 1553]]
 const FONT := preload("res://zh-cn.ttf")
@@ -34,20 +39,48 @@ func _process(delta: float) -> void:
 		queue_redraw()
 	if loaded and not closing and elapsed >= 2.86:
 		closing = true
+		leaving.emit()
 		var exit := create_tween()
-		exit.tween_property(self, "modulate:a", 0.0, 0.24).set_trans(Tween.TRANS_SINE)
+		if welcome_logo:
+			exit.tween_method(_transfer_logo, 0.0, 1.0, 0.62)
+			exit.tween_callback(func(): welcome_logo.self_modulate.a = 1.0)
+		else:
+			exit.tween_property(self, "modulate:a", 0.0, 0.24).set_trans(Tween.TRANS_SINE)
 		exit.tween_callback(queue_free)
 		set_process(false)
+
+func link_logo(logo: TextureRect) -> void:
+	welcome_logo = logo
+	welcome_logo.self_modulate.a = 0.0
+
+
+func _transfer_logo(t: float) -> void:
+	transfer = t
+	queue_redraw()
+
 
 func _piece(region: Rect2, point: Vector2, opacity: float, zoom := 1.0, angle := 0.0) -> void:
 	if opacity <= 0:
 		return
 	var s := minf(size.x/1920.0, size.y/1080.0) * 0.435
 	draw_set_transform(size/2 + (point - Vector2(1044,388)) * s, angle, Vector2.ONE * s * zoom)
-	draw_texture_rect_region(TITLE, Rect2(-region.size/2, region.size), region, Color(1,1,1,opacity))
+	draw_texture_rect_region(TITLE, Rect2(-region.size/2, region.size), region, Color(1,1,1,opacity * (1.0 - smoothstep(0.0, 0.58, transfer))))
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color.WHITE)
+	var fade := smoothstep(0.0, 0.58, transfer)
+	draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 1.0 - fade))
+	if transfer > 0.0:
+		# Crossfade the finished atlas into the white mark before lifting it.
+		var logo_size := welcome_logo.texture.get_size()
+		var home := welcome_logo.get_global_rect()
+		var zoom := minf(size.x / 1920.0, size.y / 1080.0) * 0.435
+		var fit := minf(home.size.x / logo_size.x, home.size.y / logo_size.y)
+		var lift := smoothstep(0.56, 1.0, transfer)
+		var extent := logo_size * lerpf(zoom, fit, lift)
+		var center := (size * 0.5).lerp(get_global_transform().affine_inverse() * home.get_center(), lift)
+		draw_texture_rect(welcome_logo.texture, Rect2(center - extent * 0.5, extent), false, Color(1,1,1,fade))
+		if fade >= 1.0:
+			return
 	# Write the orbit from left to right. The note leads the stroke, then settles.
 	var u := smoothstep(0.03, 1.12, elapsed)
 	var x := lerpf(685, 1346, u)
@@ -79,7 +112,7 @@ func _draw() -> void:
 			var sway := 9*sin(t*TAU*3)*pow(1-t,2)*sin(fraction*PI)
 			line.append(Vector2(sx+sway,lerpf(top,bottom,fraction*smoothstep(0,0.32,t))))
 		if t > 0:
-			draw_polyline(line,Color(0.34,0.37,0.39,smoothstep(0,0.18,t)),maxf(2.6,0.60/unit_scale),true)
+			draw_polyline(line,Color(0.34,0.37,0.39,smoothstep(0,0.18,t) * (1.0 - fade)),maxf(2.6,0.60/unit_scale),true)
 	# A short burst around the star follows the passing note.
 	var bloom := clampf((elapsed-0.53)/0.66,0,1)
 	if bloom > 0 and bloom < 1:
@@ -94,7 +127,7 @@ func _draw() -> void:
 			var half := Rect2(1062-width if side < 0 else 1062,600,width,76)
 			_piece(half,half.get_center()-Vector2(0,30-14*(1-sub)),sub)
 	draw_set_transform(Vector2.ZERO)
-	var alpha := smoothstep(2.03, 2.53, elapsed)
+	var alpha := smoothstep(2.03, 2.53, elapsed) * (1.0 - fade)
 	if alpha > 0:
 		var unit := minf(size.x/1920.0, size.y/1080.0)
 		var points := maxi(10, roundi(unit*24))

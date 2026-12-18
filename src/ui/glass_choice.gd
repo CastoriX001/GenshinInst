@@ -10,6 +10,7 @@ var selected := -1
 var item_count: int:
 	get: return entries.size()
 var layer: CanvasLayer
+var shade: Control
 var drag_distance := 0.0
 var scroll_origin := 0
 var dragging := false
@@ -64,6 +65,9 @@ func select(index: int) -> void:
 
 func close() -> void:
 	if layer:
+		shade.remove_from_group("choice_overlay")
+		shade = null
+		dragging = false
 		layer.hide()
 		layer.queue_free()
 		layer = null
@@ -102,7 +106,7 @@ func open() -> void:
 	layer = CanvasLayer.new()
 	layer.layer = 20
 	add_child(layer)
-	var shade := Control.new()
+	shade = Control.new()
 	layer.add_child(shade)
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	shade.add_to_group("choice_overlay")
@@ -122,7 +126,7 @@ func open() -> void:
 	var below := start.y + size.y + 5
 	var room := view.y - below - 8
 	var above := start.y - 13
-	var height := minf(mini(item_count, 6) * 42 + 14, maxf(room, above))
+	var height := minf(mini(item_count, 10) * 42 + 14, maxf(room, above))
 	var width := minf(view.x - 16, maxf(size.x, popup_width))
 	var y := below if room >= height else start.y - height - 5
 	panel.position = Vector2(clampf(start.x, 8, view.x - width - 8), y) * scale_factor

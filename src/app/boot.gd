@@ -49,5 +49,9 @@ func _ready() -> void:
 	move_child(intro, -1)
 	if staged:
 		await player.initialized
-		intro.tree_exited.connect(player.set_process_input.bind(true))
+		if not player.prefs.config.get_value("player", "tutorial_seen", false):
+			intro.connect("leaving", func():
+				player._show_tutorial(true)
+				intro.link_logo(player.tutorial.brand))
+		intro.tree_exited.connect(player.finish_intro, CONNECT_DEFERRED)
 	intro.finish_loading()

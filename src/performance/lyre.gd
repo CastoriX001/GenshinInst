@@ -2,6 +2,7 @@ extends Control
 
 signal initialized
 var staged_start := false
+var tutorial: Control
 
 var prefs := preload("res://src/app/preferences.gd").new()
 var key_buttons: Array[Button] = []
@@ -19,6 +20,8 @@ var header_controls := {}
 var header_shift := 0.0
 var practice_button := Button.new()
 var practice_restart := Button.new()
+var preview_fade: Tween
+var bank_preview := AudioStreamPlayer.new()
 var instrument_selector := preload("res://src/ui/instrument_selector.gd").new()
 var about := preload("res://src/ui/about_panel.gd").new()
 var effects := AudioStreamPlayer.new()
@@ -53,6 +56,7 @@ const CLEFS := preload("res://art/clefs.svg")
 var backdrop := preload("res://src/ui/backdrop.gd").new()
 var count_label := Label.new()
 var toolbar := Control.new()
+var restore_visible := false
 var performance_lock := Button.new()
 var unlock_timer := Timer.new()
 var unlock_hint := Label.new()
@@ -181,9 +185,14 @@ func _ready() -> void:
 	about.hide()
 	if staged_start:
 		await get_tree().process_frame
+	bank_preview.bus = &"Instruments"
+	add_child(bank_preview)
 	add_child(instrument_selector)
 	instrument_selector.confirmed.connect(func(index: int):
-		if index != bank:
+		if tutorial != null:
+			_preview_bank(index)
+			tutorial.auditioned = index != bank
+		else:
 			_select_bank(index))
 	for button in find_children("*", "BaseButton", true, false):
 		if button is Choice:
@@ -472,7 +481,8 @@ func _build_toolbar() -> void:
 	back_button = _icon(drawer, "return", Vector2(49, 40), 50, _toggle_settings)
 	settings_heading.text = "演奏设置"
 	settings_heading.position = Vector2(87, 20)
-	settings_heading.size = Vector2(266, 40)
+	settings_heading.size = Vector2(125, 40)
+	settings_heading.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	settings_heading.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	drawer.add_child(settings_heading)
 	_build_language(content)
@@ -508,6 +518,7 @@ func _build_toolbar() -> void:
 	_update_count()
 
 func _lock_performance(locked: bool) -> void:
+	restore_visible = false
 	if locked and panel_open:
 		_toggle_settings()
 	unlock_timer.stop()
@@ -555,6 +566,7 @@ func _show_mode_hint() -> void:
 
 
 func _fade_prompt() -> void:
+	restore_visible = false
 	var prompt: Control = unlock_hint if unlock_hint.visible else performance_lock
 	prompt_motion = create_tween()
 	prompt_motion.tween_property(prompt, "modulate:a", 0.0, 0.2)
@@ -565,7 +577,13 @@ func _show_restore() -> void:
 	if prompt_motion:
 		prompt_motion.kill()
 	unlock_hint.hide()
-	performance_lock.mouse_filter = Control.MOUSE_FILTER_STOP
+	# Keep the button out of GUI dispatch so the revealing press cannot toggle it.
+	restore_visible = true
+	if interface_alpha > 0.0:
+		mode_motion.kill()
+		_set_interface_alpha(0.0)
+		performance_lock.modulate.a = 0.0
+	performance_lock.text = "恢复界面"
 	performance_lock.show()
 	prompt_motion = create_tween()
 	prompt_motion.tween_property(performance_lock, "modulate:a", 1.0, 0.16)
@@ -765,22 +783,28 @@ func _build_general(content: VBoxContainer) -> void:
 	info.add_theme_color_override("icon_hover_color",Color("#287872"))
 	var actions := HBoxContainer.new()
 	actions.name = "HeaderActions"
-	actions.position = Vector2(SETTINGS_INSET + SETTINGS_WIDTH - 185, 20)
-	actions.size = Vector2(185,40)
+	actions.position = Vector2(SETTINGS_INSET + SETTINGS_WIDTH - 260, 20)
+	actions.size = Vector2(260,40)
 	actions.add_theme_constant_override("separation", 8)
 	drawer.add_child(actions)
-	info.custom_minimum_size = Vector2(98,40)
+	var guide := Button.new()
+	guide.text = "教程"
+	guide.custom_minimum_size = Vector2(77,40)
+	guide.focus_mode = Control.FOCUS_NONE
+	guide.pressed.connect(_show_tutorial)
+	actions.add_child(guide)
+	info.custom_minimum_size = Vector2(91,40)
 	info.focus_mode = Control.FOCUS_NONE
 	for state in ["normal","hover","pressed","focus"]:
 		var frame := drawer.theme.get_stylebox(state,"Button").duplicate()
-		frame.content_margin_left = 18
-		frame.content_margin_right = 15
+		frame.content_margin_left = 10
+		frame.content_margin_right = 10
 		info.add_theme_stylebox_override(state,frame)
 	info.pressed.connect(_show_about)
 	actions.add_child(info)
 	var exit := Button.new()
 	exit.text = "退出"
-	exit.custom_minimum_size = Vector2(79,40)
+	exit.custom_minimum_size = Vector2(76,40)
 	exit.focus_mode = Control.FOCUS_NONE
 	exit.add_theme_color_override("font_color", Color("#945046"))
 	actions.add_child(exit)
@@ -836,6 +860,31 @@ func _show_instrument_selector() -> void:
 	_release_inputs()
 	_effect("open")
 	instrument_selector.present(bank)
+
+
+func finish_intro() -> void:
+	set_process_input(true)
+	if not prefs.config.get_value("player", "tutorial_seen", false):
+		_show_tutorial()
+
+
+func _guide_glow(pad: int) -> void:
+	if pad in active_pads and tutorial == null:
+		pulses[pad] = 0.85
+		set_process(true)
+
+
+func _show_tutorial(linked := false) -> void:
+	if tutorial != null or quitting:
+		return
+	_release_inputs()
+	_clear_pad_hover()
+	if panel_open:
+		_toggle_settings()
+	tutorial = preload("res://src/ui/tutorial.gd").new()
+	tutorial.linked_intro = linked
+	tutorial.replay = prefs.config.get_value("player", "tutorial_seen", false)
+	add_child(tutorial)
 
 
 func _show_about() -> void:
@@ -1163,16 +1212,15 @@ func _position_drawer(progress: float) -> void:
 	drawer.position.x = width * (progress - 1.0) + safe_margin * progress
 	if sliders.has("safe_margin"):
 		sliders.safe_margin.position.x = (drawer_margin - safe_margin) * progress / panel_scale
+	var bounds := drawer.get_global_rect()
 	for control in toolbar.get_children():
 		if control is TextureButton:
-			var covered := drawer.get_global_rect().intersects(control.get_global_rect())
-			control.disabled = covered and progress > 0.5
+			control.disabled = progress > 0.5 and bounds.intersects(control.get_global_rect())
 	drawer.modulate.a = progress
 	settings_toggle.modulate.a = 1.0 - progress
 	settings_toggle.disabled = progress > 0.5
 	back_button.disabled = progress <= 0.5
 	_refresh_pad_hover()
-	queue_redraw()
 
 func _toggle_settings() -> void:
 	if waiting_key >= 0:
@@ -1190,10 +1238,13 @@ func _toggle_settings() -> void:
 		# The window may have been resized while the hidden drawer was not laid out.
 		_layout()
 	drawer.show()
+	# Avoid the idle sleep between animation frames. A reversed slide owns the restore.
+	OS.low_processor_usage_mode = false
 	slide = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	slide.tween_method(_position_drawer, panel_progress, 1.0 if panel_open else 0.0, 0.2)
+	slide.tween_method(_position_drawer, panel_progress, 1.0 if panel_open else 0.0, 0.24 if panel_open else 0.19)
 	if not panel_open:
 		slide.tween_callback(drawer.hide)
+	slide.tween_callback(func(): OS.low_processor_usage_mode = true)
 
 func _choose_background() -> void:
 	_release_inputs()
@@ -1231,12 +1282,32 @@ func _volume_row(content: VBoxContainer, caption: String, key: String, bus: Stri
 	slider.value_changed.connect(func(_value): save_timer.start())
 
 
+func _preview_bank(index: int) -> void:
+	var pads := Instruments.active_pads(index)
+	var middle := pads.size() >> 1
+	if index == bank:
+		bank_preview.stream = samples[pads[middle]]
+		_guide_glow(pads[middle])
+	else:
+		bank_preview.stream = load(Instruments.sample_path(index, middle))
+	bank_preview.volume_db = LEVEL + Instruments.BANKS[index].get("gain_db", 0.0)
+	if preview_fade:
+		preview_fade.kill()
+	bank_preview.play()
+	preview_fade = create_tween()
+	preview_fade.tween_interval(0.36)
+	preview_fade.tween_property(bank_preview, "volume_db", -60.0, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	preview_fade.tween_callback(bank_preview.stop)
+
+
 func _select_bank(index: int, sync := false) -> void:
 	index = posmod(index, Instruments.BANKS.size())
 	if index == bank and not samples.is_empty():
 		# Re-selecting the current bank also cancels a pending switch.
 		loading_serial += 1
 		loading_index = -1
+		if not sync:
+			_preview_bank(index)
 		return
 	if sync:
 		_apply_bank(index, Instruments.load_bank(index))
@@ -1278,6 +1349,7 @@ func _load_bank_async(index: int, serial: int) -> void:
 		loaded[pads[i]] = stream
 	loading_index = -1
 	_apply_bank(index, loaded)
+	_preview_bank(index)
 
 func _fail_bank_load(index: int, serial: int) -> void:
 	if serial != loading_serial:
@@ -1305,8 +1377,6 @@ func _apply_bank(index: int, loaded: Array[AudioStream]) -> void:
 	pad_scales.fill(1.0)
 	samples = loaded
 	pitch_maps.clear()
-	if index != bank:
-		_effect("00001")
 	if index != bank and practice.guiding():
 		practice.stop()
 	bank = index
@@ -1913,11 +1983,23 @@ func _pointer(source: String, point: Vector2, pressed: bool, dragging := false) 
 	if dragging and not active_pointers.has(source):
 		return
 	if not dragging:
+		# A touch index can be reused after the OS drops an earlier release.
+		if active_pointers.has(source):
+			_pointer(source, point, false)
 		active_pointers[source] = true
-	if performance_lock.button_pressed and not dragging and interface_alpha == 0.0:
+	if performance_lock.button_pressed and not dragging:
+		var on_button := performance_lock.get_global_rect().has_point(point)
+		if restore_visible and on_button:
+			control_pointers[source] = true
+			get_viewport().set_input_as_handled()
+			performance_lock.button_pressed = false
+			return
 		var restore_bottom := minf(size.y * 0.16, mode_layer.position.y + 86 * toolbar.scale.y)
-		if point.x >= size.x * 0.75 and point.y < restore_bottom and _pad_at(point) == -1:
+		if on_button or (point.x >= size.x * 0.75 and point.y < restore_bottom and _pad_at(point) == -1):
+			control_pointers[source] = true
+			get_viewport().set_input_as_handled()
 			_show_restore()
+			return
 	if _over_control(point):
 		if not dragging:
 			control_pointers[source] = true
@@ -1929,6 +2011,20 @@ func _pointer(source: String, point: Vector2, pressed: bool, dragging := false) 
 		_assign(source, pad)
 
 func _input(event: InputEvent) -> void:
+	# End existing notes before any overlay can consume the release. Leave GUI
+	# delivery intact so sliders, piano controls and the wheel can also release.
+	if event is InputEventScreenTouch and (event.canceled or not event.pressed):
+		_pointer("touch%d" % event.index, event.position, false)
+		if tutorial != null:
+			tutorial.route(event)
+		return
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		if event.device != InputEvent.DEVICE_ID_EMULATION:
+			_pointer("mouse", event.position, false)
+		return
+	if tutorial != null and not instrument_selector.visible:
+		tutorial.route(event)
+		return
 	if confirmation.visible:
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 			_animate_confirmation(false)
@@ -2003,7 +2099,7 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 					_assign("key%d:%d" % [code, note], note if event.pressed else -1, practice.position_in_score == start_step)
 	elif event is InputEventScreenTouch:
-		_pointer("touch%d" % event.index, event.position, event.pressed and not event.canceled)
+		_pointer("touch%d" % event.index, event.position, true)
 	elif event is InputEventScreenDrag:
 		_pointer("touch%d" % event.index, event.position, true, true)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
@@ -2092,6 +2188,10 @@ func _notification(what: int) -> void:
 		_clear_pad_hover()
 		_preview_layout(null)
 		_release_inputs()
+		if instrument_selector.visible:
+			instrument_selector.cancel_drag()
+		if tutorial != null:
+			tutorial.cancel_input()
 
 func _process(delta: float) -> void:
 	var active := false
