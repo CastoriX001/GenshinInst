@@ -20,6 +20,7 @@ var staff_papers: Array[PackedColorArray] = []
 var missing_pitches := []
 var step_pitches: Array = []
 var cache_bank := -1
+var cache_chromatic := false
 var cache_steps: Array = []
 
 
@@ -99,29 +100,36 @@ func _draw() -> void:
 	draw_line(Vector2(18, 71), Vector2(18 + progress * 100, 71), GOLD, 2)
 
 func _ensure_step_cache() -> void:
-	if bank == cache_bank and is_same(cache_steps, lesson.steps):
+	var chromatic: bool = lesson._chromatic()
+	if bank == cache_bank and chromatic == cache_chromatic and is_same(cache_steps, lesson.steps):
 		return
 	cache_bank = bank
+	cache_chromatic = chromatic
 	cache_steps = lesson.steps
 	step_pitches.clear()
 	missing_pitches.clear()
 	var spec: Dictionary = Instruments.BANKS[bank]
 	var percussion := spec.has("hits")
 	var flats: Array = spec.get("flats", [])
-	var pads := Instruments.active_pads(bank)
+	var pads: Array = lesson.pads
 	for notes in lesson.steps:
 		var pitches := {}
 		var missing := {}
 		for pad in notes:
+			var base := Instruments.natural(pad)
+			var index := (2 - floori(base / 7.0)) * 7 + base % 7
 			if pad not in pads:
-				missing[(2 - floori(pad / 7.0)) * 7 + pad % 7] = false
+				missing[index] = false
 			elif percussion:
 				pitches[8 + pads.find(pad)] = false
 			elif spec.get("layout", "") == "chords" and pad < 7:
 				for degree in Instruments.CHORD_DEGREES[pad]:
 					pitches[7 + degree] = false
 			else:
-				pitches[(2 - floori(pad / 7.0)) * 7 + pad % 7] = pad in flats
+				if pad >= 21:
+					pitches[index + 0.25] = "#"
+				else:
+					pitches[index] = not chromatic and pad in flats
 		pitches.sort()
 		missing.sort()
 		step_pitches.append(pitches)
@@ -146,13 +154,13 @@ func _draw_notes(x: float, pitches: Dictionary, ink: Color, percussion: bool, li
 	var previous := -10
 	var shifted := false
 	for degree in degrees:
-		shifted = degree == previous + 1 and not shifted
-		previous = degree
+		shifted = int(degree) <= previous + 1 and not shifted
+		previous = int(degree)
 		var pos := Vector2(x, baseline + (13 - int(degree)) * HALF_LINE)
 		if shifted:
 			pos.x += 7 if up else -7
 		if pitches[degree]:
-			draw_string(FONT, pos + Vector2(-13, 3), "♭", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
+			draw_string(FONT, pos + Vector2(-13, 3), "#" if typeof(pitches[degree]) == TYPE_STRING else "♭", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
 		if percussion:
 			draw_texture_rect_region(GLYPHS, Rect2(pos - Vector2.ONE * 5, Vector2.ONE * 10), Rect2(0, 44, 40, 40), ink)
 		else:

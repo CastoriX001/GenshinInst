@@ -12,6 +12,15 @@ func _initialize() -> void:
 		var spec: Dictionary = banks.BANKS[bank]
 		var pads: Array = banks.active_pads(bank)
 		for shift in range(-24,25):
+			if not spec.has("hits"):
+				var full = banks.chromatic_map(bank, shift)
+				for pad in banks.playable(bank, true):
+					var pair: Vector2i = full[pad]
+					assert(pair.x in pads)
+					if spec.get("layout") == "chords" and pad < 7:
+						assert(pair == Vector2i(pad, shift))
+					else:
+						assert(banks.midi(spec, pair.x, 0) + pair.y == banks.target_midi(spec, pad) + shift)
 			var mapping = banks.pitch_map(bank,shift)
 			var notes := {}
 			var uses := {}
@@ -32,10 +41,17 @@ func _initialize() -> void:
 					assert(uses[sample.x] <= 3)
 			if bank == 0 and shift in [12,24]:
 				print("Lyre +",shift," overflow sample use ",uses)
+	var parser := preload("res://src/score/text_score.gd").new()
+	assert(parser.parse("A# S♭ 1# [AA#]", false) == [[26], [26], [26], [7,26]])
+	assert(parser.parse("D#", false).is_empty())
 	var midi := Midi.new()
 	var header := "4d546864000000060001000201e0"
 	var tempo := _track("00ff510307a120 8360ff51030f4240")
 	var notes := _track("00901860 003c60 004060 83604350 83606060 00992040")
+	var adjacent := _track("00903c60 003d60")
+	assert(midi.parse((header + tempo + adjacent).hex_decode(), 3))
+	assert(parser.parse(midi.arrange(0, 50000, true), false) == [[7,26]])
+	print("Chromatic samples, enharmonic input and MIDI PASS")
 	var data := (header + tempo + notes).hex_decode()
 	assert(midi.parse(data, 3))
 	assert(midi.times == [0.0, 500.0, 1500.0])

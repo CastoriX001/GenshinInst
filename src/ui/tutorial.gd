@@ -160,7 +160,9 @@ func _page(index: int) -> void:
 	if step == 3:
 		pitch = player._manual_pitch()
 	if step in [5,6]:
-		player.pages.current_tab = 4 if step == 5 else 1
+		player.pages.current_tab = 4 if step == 5 else 0
+		if step == 6:
+			player.general_scroll.scroll_vertical = 0
 		if step == 5:
 			player.fx_page._select_group(4)
 		if not player.panel_open:
@@ -243,6 +245,8 @@ func _copy() -> void:
 		1:
 			var keys := PackedStringArray()
 			for pad in player.active_pads:
+				if pad >= 21:
+					continue
 				var key := _key(pad)
 				if key not in keys:
 					keys.append(key)
@@ -250,8 +254,12 @@ func _copy() -> void:
 					break
 			counter.text = "%d / 3    ·    01 / 06" % taps
 			body.text = _t("轻触三个琴键，也可以按住滑过琴键，试试连奏。", "Tap three notes or slide across the pads to play a phrase.")
+			if not player.slide_button.button_pressed:
+				body.text = _t("依次轻触三个琴键。想滑奏，可在「常规」开启。", "Tap three pads. Enable Slide to play in General for glissandos.")
 			if keyboard:
 				body.text = _t("试着按 %s，或点三个琴键。可在「键盘映射」里改键。", "Try %s or click three pads. Change your keys in Bindings.") % "  ·  ".join(keys)
+			if player._piano_active():
+				body.text = _t("试弹三个音。按住 Shift 加原键，弹右侧半音。", "Play three notes. Hold Shift with a mapped key to play the semitone to its right.") if keyboard else _t("试弹三个音。每排按半音排列，do# 和 re♭ 是同一个音。", "Tap three notes. Each row moves in semitones. C# and D♭ are the same pitch.")
 			if taps >= 3:
 				body.text = _t("弹得好！你可以继续试奏，或前往下一步。", "Nicely played! Keep playing or go to the next step.")
 			action.visible = mobile
@@ -259,12 +267,12 @@ func _copy() -> void:
 		2:
 			body.text = _t("轻点上方乐器名称，左右滑动轮盘，选一件乐器试听。", "Tap the name above, swipe the wheel and choose an instrument to preview.")
 			if keyboard:
-				body.text = _t("点开上方乐器名称，用 ← → 浏览，空格确认试听。教程不会更换当前乐器。", "Open the instrument wheel. Browse with ← → and press Space to preview a note without changing instruments.")
+				body.text = _t("点开上方乐器名称，用 ← → 浏览，空格确认试听。教程不会更换当前乐器。", "Open the instrument wheel. Browse with ← → and press Space to preview the sound without changing instruments.")
 			if auditioned:
 				body.text = _t("听到新音色了吗？可以再选一件试听。当前乐器保持不变。", "Hear the difference? Try another sound anytime. Your instrument stays the same.")
 			action.visible = false
 		3:
-			body.text = _t("用内侧的减号和加号调半音，外侧箭头调八度，点中间恢复原调。点「延音」听尾音延长。", "Use the inner − and + for semitones, outer arrows for octaves and the center to reset. Tap Sustain to hear a longer note.")
+			body.text = _t("内侧加减号调半音，外侧箭头调八度。看琴键音符随调变化，点中间复原，点「延音」延长尾音。", "Watch the notes change. Use −/+ for semitones, arrows for octaves, center to reset and Sustain for longer notes.")
 			if keyboard:
 				body.text = _t("半音　降低「%s」　升高「%s」\n八度　降低「%s」　升高「%s」\n按「%s」归零，按住「%s」延长尾音。", "Semitone    Down  %s     Up  %s\nOctave         Down  %s     Up  %s\nPress %s to reset. Hold %s for sustain.") % [_key(22),_key(24),_key(21),_key(25),_key(23),_key(26)]
 			action.visible = false
@@ -282,9 +290,9 @@ func _copy() -> void:
 			body.text = _t("点左侧亮框，对比「星海微光」和原声。听听最后一个音之后，高八度的余韵。", "Tap the highlight to alternate between Starlight and the dry sound. Listen for the higher octave as the last note fades.")
 			action.text = _t("试听星海微光", "Preview Starlight")
 		6:
-			body.text = _t("在「界面布局」调整琴键，在「常规」更换背景。开启纯净演奏后，轻点右上方空白处，再点「恢复界面」。", "Adjust pads in Layout and change the background in General. In Focus Mode, tap the empty upper right, then Show Controls.")
+			body.text = _t("在「常规」切换 12 键和滑奏，上下滑动查看更多设置。开启纯净演奏后，轻点右上方空白处，再点「恢复界面」。", "Toggle 12-key mode and Slide to play in General. Scroll for more settings. In Focus Mode, tap the empty upper right, then Show Controls.")
 			if keyboard:
-				body.text = _t("在「界面布局」调整琴键，在「常规」更换背景。按 Esc 切换设置，也可退出纯净演奏。", "Adjust pads in Layout and change the background in General. Esc toggles settings or exits Focus Mode.")
+				body.text = _t("在「常规」切换 12 键和滑奏，上下滑动查看更多设置。按 Esc 切换设置，也可退出纯净演奏。", "Toggle 12-key mode and Slide to play in General. Scroll for more settings. Esc toggles settings or exits Focus Mode.")
 			action.text = _t("体验纯净演奏", "Try Focus Mode")
 		7:
 			body.text = _t("愿音乐伴随你的每一段旅程。", "May music follow you on every journey.")
@@ -292,6 +300,8 @@ func _copy() -> void:
 
 
 func _pad_bounds() -> Rect2:
+	if player._piano_active():
+		return player.piano.bounds.grow(8)
 	var bounds := Rect2(player.centers[player.active_pads[0]], Vector2.ZERO)
 	for pad in player.active_pads:
 		bounds = bounds.expand(player.centers[pad])
@@ -327,7 +337,7 @@ func _position() -> void:
 			if playing and playing.is_running():
 				b = _pad_bounds()
 		5,6:
-			a = player.fx_page.scenes.get_global_rect().merge(player.fx_page.tabs.get_global_rect()) if step == 5 else player.pages.get_tab_bar().get_global_rect()
+			a = player.fx_page.scenes.get_global_rect().merge(player.fx_page.tabs.get_global_rect()) if step == 5 else player.piano_button.get_global_rect().merge(player.slide_button.get_global_rect())
 			# Use the drawer's final location even during its opening animation.
 			a.position.x += player.safe_margin - player.drawer.position.x
 			a = a.grow(7)
@@ -471,9 +481,12 @@ func _wheel_changed() -> void:
 
 
 func _note(pad: int, offset := 0, length := 0.35) -> void:
-	if closing or player.samples[pad] == null:
+	if closing or pad not in player.active_pads:
 		return
-	var slot: int = player._strike(pad, player.samples[pad], pow(2.0, offset / 12.0), player.LEVEL)
+	var selection: Vector2i = player._selection(pad, offset)
+	if player.samples[selection.x] == null:
+		return
+	var slot: int = player._strike(pad, player.samples[selection.x], pow(2.0, selection.y / 12.0), player.LEVEL)
 	player._fade_voice(slot, 0.26, length)
 	player.pulses[pad] = 1.0
 	player.set_process(true)
@@ -488,10 +501,10 @@ func _phrase() -> void:
 	if playing:
 		playing.kill()
 	playing = create_tween()
-	var pads: Array = player.active_pads
+	var pads: Array = player.active_pads.filter(func(p): return p < 21)
 	for n in [0, 2, 4, 2, 0]:
 		var pad: int = pads[(pads.size() / 3 + n) % pads.size()]
-		playing.tween_callback(_note.bind(pad))
+		playing.tween_callback(_note.bind(pad, player._manual_pitch()))
 		playing.tween_interval(0.25)
 
 
@@ -511,7 +524,7 @@ func _touch_note(point: Vector2) -> void:
 
 
 func _strike(pad: int) -> void:
-	_note(pad)
+	_note(pad, player._manual_pitch())
 	if demo_focus or taps == 3:
 		return
 	taps += 1
@@ -548,7 +561,7 @@ func route(event: InputEvent) -> void:
 			var played := false
 			for pad in player.prefs.pads_for(code):
 				if pad in player.active_pads:
-					_strike(pad)
+					_strike(player._key_pad(pad, event.shift_pressed))
 					played = true
 			if played:
 				return
@@ -556,7 +569,8 @@ func route(event: InputEvent) -> void:
 			var slot: int = player.prefs.keys.find(code, 21)
 			if slot == 26:
 				var pad: int = player.active_pads[0]
-				pedal_slot = player._strike(pad, player.samples[pad], pow(2.0,pitch / 12.0), player.LEVEL)
+				var selection: Vector2i = player._selection(pad, pitch)
+				pedal_slot = player._strike(pad, player.samples[selection.x], pow(2.0,selection.y / 12.0), player.LEVEL)
 				player.pulses[pad] = 1.0
 				player.set_process(true)
 				return
@@ -579,7 +593,7 @@ func route(event: InputEvent) -> void:
 				fingers[event.index] = player._pad_at(event.position)
 			get_viewport().set_input_as_handled()
 			_tap(event.position)
-	elif event is InputEventScreenDrag and fingers.has(event.index):
+	elif event is InputEventScreenDrag and player.slide_button.button_pressed and fingers.has(event.index):
 		var pad: int = player._pad_at(event.position)
 		if pad != fingers[event.index]:
 			fingers[event.index] = pad
@@ -638,7 +652,7 @@ func _stop_demo() -> void:
 	cancel_input()
 	if demo_focus:
 		_focus_preview(false)
-	player.bank_preview.stop()
+	player._stop_preview()
 	if playing:
 		playing.kill()
 		playing = null

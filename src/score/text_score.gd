@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Instruments := preload("res://src/performance/instruments.gd")
 const KEYS := preload("res://src/app/preferences.gd").DEFAULT_KEYS
 const PAIRS := {"(": ")", "[": "]", "{": "}", "【": "】", "〖": "〗"}
 const ROWS := ["ZXCVBNM", "ASDFGHJ", "QWERTYU"]
@@ -203,6 +204,12 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 				pos += 1
 			c = ROWS[row][int(c) - 1]
 		var pad := KEYS.find(c)
+		if pad >= 0 and pos < line.length() and line[pos] in ["#", "♯", "♭"]:
+			var flat := line[pos] == "♭"
+			c += line[pos]
+			pos += 1
+			error_length += 1
+			pad = Instruments.sharp_for(pad - int(flat)) if not flat or pad % 7 > 0 else -1
 		if pad < 0:
 			error = tr("无法识别「%s」，请检查符号或和弦括号。") % c
 			return false

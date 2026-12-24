@@ -40,6 +40,13 @@ static var BANKS := [
 		"layout": "vocal", "pads": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]},
 ]
 
+# Indices in the recorded sample order, not keyboard slot numbers.
+const PREVIEWS := {
+	"lyre": [9], "old_lyre": [9], "jinghua": [11], "ukulele": [14],
+	"horn": [4], "juju": [0, 2, 5], "arataki": [1, 0, 2],
+	"echo": [19], "harmony": [7], "rhythm": [11], "vocal": [0],
+}
+
 static func saved_index(value: Variant) -> int:
 	if value is int and value >= 0 and value < LEGACY_BANKS.size():
 		value = LEGACY_BANKS[value]
@@ -138,4 +145,49 @@ static func pitch_map(index: int, shift: int) -> Array[Vector2i]:
 		var source := notes[notes.size() - 1 - distance if shift > 0 else distance]
 		var pad := overflow[i]
 		result[pad] = Vector2i(source, midi(spec,pad,0) + shift - midi(spec,source,0))
+	return result
+
+# Keep the original sample and binding indices stable across layouts.
+const PAD_COUNT := 36
+const SHARP_AFTER := [0, 1, 3, 4, 5]
+
+static func sharp_for(pad: int) -> int:
+	var offset := SHARP_AFTER.find(pad % 7)
+	return -1 if offset < 0 else 21 + floori(pad / 7.0) * 5 + offset
+
+static func natural(pad: int) -> int:
+	return pad if pad < 21 else floori((pad - 21) / 5.0) * 7 + SHARP_AFTER[(pad - 21) % 5]
+
+static func playable(index: int, piano: bool) -> Array:
+	var spec: Dictionary = BANKS[index]
+	var pads := active_pads(index).duplicate()
+	if piano and not spec.has("hits"):
+		for pad in active_pads(index):
+			if pad < 7 and spec.get("layout", "") == "chords":
+				continue
+			var sharp := sharp_for(pad)
+			if sharp >= 0:
+				pads.append(sharp)
+	return pads
+
+static func target_midi(spec: Dictionary, pad: int) -> int:
+	var white := natural(pad)
+	return midi(spec, white, 0) + int(white in spec.get("flats", [])) + int(pad >= 21)
+
+static func chromatic_map(index: int, shift: int) -> Array[Vector2i]:
+	var spec: Dictionary = BANKS[index]
+	var result: Array[Vector2i] = []
+	result.resize(PAD_COUNT)
+	var sources := active_pads(index).filter(func(p): return p >= 7 or spec.get("layout", "") != "chords")
+	for pad in playable(index, true):
+		if pad < 7 and spec.get("layout", "") == "chords":
+			result[pad] = Vector2i(pad, shift)
+			continue
+		var target := target_midi(spec, pad) + shift
+		var best := Vector2i(natural(pad), target - midi(spec, natural(pad), 0))
+		for source in sources:
+			var delta := target - midi(spec, source, 0)
+			if absi(delta) < absi(best.y):
+				best = Vector2i(source, delta)
+		result[pad] = best
 	return result

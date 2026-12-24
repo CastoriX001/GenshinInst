@@ -16,12 +16,15 @@ const MAX_AUTOMATIC_STEPS_PER_FRAME := 1
 var keyboard_height := -1.0
 var ios_folder := ""
 var score_waiting := false
+var score_started := 0
 var ios_poll := 0.0
 var keyboard_ratio := -1.0
 var last_view := Vector2.ZERO
 var score_row := HBoxContainer.new()
 var footer := HBoxContainer.new()
 var score_done: Button
+var status_row := HBoxContainer.new()
+var clear_score: Button
 var tempo_done: Button
 var editing_tempo := false
 var compact_hide: Array[Control] = []
@@ -61,13 +64,14 @@ const TextScore = preload("res://src/score/text_score.gd")
 const MidiScore = preload("res://src/score/midi_score.gd")
 var midi: MidiScore
 var midi_bank := -1
+var midi_chromatic := false
 var started := false
 var example_steps := TextScore.new().parse(example_score, false)
 
 
 func _ready() -> void:
 	if OS.get_name() == "iOS":
-		ios_folder = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+		ios_folder = OS.get_environment("GENSHININST_PICKER_DIR")
 	set_process(false)
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var blur := ShaderMaterial.new()
@@ -147,7 +151,7 @@ func _ready() -> void:
 	help.add_theme_constant_override("line_spacing", 3)
 	help.add_theme_color_override("font_color", Color("#d2e4e5"))
 	content.add_child(help)
-	compact_hide.assign([header, ornament, help, message])
+	compact_hide.assign([header, ornament, help, status_row])
 
 	var field := styles.box(Color("#0e2b40aa"), 12, Color("#85a9b877"))
 	field.set_content_margin_all(15)
@@ -173,7 +177,9 @@ func _ready() -> void:
 	editor.text = example_score
 	editor.add_theme_font_size_override("font_size", 18)
 	editor.text_changed.connect(_show_score_info)
-	editor.text_set.connect(_clear_error)
+	editor.text_set.connect(func():
+		_clear_error()
+		_update_clear_button())
 	score_row.size_flags_vertical = SIZE_EXPAND_FILL
 	score_row.add_theme_constant_override("separation", 12)
 	content.add_child(score_row)
@@ -186,7 +192,20 @@ func _ready() -> void:
 	message.custom_minimum_size.y = 22
 	message.clip_text = true
 	message.add_theme_color_override("font_color", Color("#ffcf99"))
-	content.add_child(message)
+	content.add_child(status_row)
+	message.size_flags_horizontal = SIZE_EXPAND_FILL
+	message.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	status_row.add_child(message)
+	clear_score = _button("清空", _clear_input)
+	clear_score.tooltip_text = "清空乐谱"
+	clear_score.add_theme_color_override("font_color", Color("#bad8dc"))
+	clear_score.add_theme_color_override("font_disabled_color", Color("#bad8dc80"))
+	clear_score.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
+	clear_score.custom_minimum_size = Vector2(84, 38)
+	clear_score.add_theme_font_size_override("font_size", 16)
+	clear_score.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	status_row.add_child(clear_score)
+	_update_clear_button()
 	footer.add_theme_constant_override("separation", 16)
 	content.add_child(footer)
 	var speed_label := Label.new()
@@ -285,7 +304,25 @@ func _clear_error() -> void:
 	marked_line = -1
 
 
+func _update_clear_button() -> void:
+	clear_score.disabled = editor.text.is_empty()
+
+
+func _clear_input() -> void:
+	if editor.text.is_empty():
+		return
+	_clear_error()
+	editor.begin_complex_operation()
+	editor.remove_secondary_carets()
+	editor.select_all()
+	editor.delete_selection()
+	editor.end_complex_operation()
+	editor.scroll_vertical = 0
+	_show_score_info()
+
+
 func _show_score_info() -> void:
+	_update_clear_button()
 	_clear_error()
 	if editor.text == imported_text and not imported_times.is_empty():
 		if midi != null:
@@ -338,21 +375,37 @@ func _layout_editor(height: float) -> void:
 		item.visible = not compact
 	score_row.visible = not bpm
 	score_done.visible = compact and not bpm
+	var host := score_row if score_done.visible else status_row
+	if clear_score.get_parent() != host:
+		clear_score.reparent(host, false)
+		if host == score_row:
+			score_row.move_child(clear_score, score_done.get_index())
 	footer.visible = not compact or bpm
 	for item in footer.get_children():
 		item.visible = not compact or item == tempo
 	tempo_done.visible = bpm
 	tempo.size_flags_horizontal = SIZE_EXPAND_FILL if bpm else SIZE_FILL
 	var available := size.y - height
-	var bar_height := 82.0 if bpm else 104.0
+	# Grow only the keyboard layout. Keep the regular score dialog unchanged.
+	footer.size_flags_vertical = SIZE_EXPAND_FILL if bpm else SIZE_FILL
+	editor.add_theme_font_size_override("font_size", 21 if compact else 18)
+	if bpm:
+		tempo.get_line_edit().add_theme_font_size_override("font_size", 21)
+	else:
+		tempo.get_line_edit().remove_theme_font_size_override("font_size")
+	var bar_height := 100.0 if bpm else 134.0
 	var factor := minf(1.0, minf(size.x / 692.0, available / (bar_height if compact else 458.0)))
 	center.scale = Vector2.ONE * factor
 	center.offset_right = size.x / factor - size.x
 	center.offset_top = maxf(0, available - bar_height * factor) if compact else 0.0
 	center.offset_bottom = center.offset_top + (available - center.offset_top) / factor - size.y
-	card.custom_minimum_size.y = bar_height if compact else 442.0
+	var width := clampf(size.x / factor - 48.0, 676.0, 824.0) if compact else 676.0
+	card.custom_minimum_size = Vector2(width, bar_height if compact else 442.0)
 	editor.adjust_viewport_to_caret.call_deferred()
 
+
+func _chromatic() -> bool:
+	return pads.any(func(p): return p >= 21)
 
 func present(active: Array, bank := 0, pitch := 0) -> void:
 	_marker_menu()
@@ -361,7 +414,7 @@ func present(active: Array, bank := 0, pitch := 0) -> void:
 	base_pitch = pitch
 	pads = active
 	current_bank = bank
-	if midi != null and editor.text == imported_text and midi_bank != bank:
+	if midi != null and editor.text == imported_text and (midi_bank != bank or midi_chromatic != _chromatic()):
 		_apply_midi(midi)
 	else:
 		_show_score_info()
@@ -408,15 +461,22 @@ func _action(action: StringName) -> void:
 		tempo.get_line_edit().release_focus()
 		if OS.has_feature("mobile"):
 			DisplayServer.virtual_keyboard_hide()
-		if not ios_folder.is_empty() and FileAccess.file_exists(ios_folder.path_join(".score-ready")):
+		if OS.get_name() == "iOS":
+			ios_folder = OS.get_environment("GENSHININST_PICKER_DIR")
+			if ios_folder.is_empty():
+				message.text = "无法打开系统文件选择器，请重试。"
+				return
 			if score_waiting:
 				return
 			_poll_score(false)
 			var request := FileAccess.open(ios_folder.path_join(".score-request"), FileAccess.WRITE)
 			if request:
 				request.close()
+				score_started = Time.get_ticks_msec()
 				score_waiting = true
-				return
+			else:
+				message.text = "无法打开系统文件选择器，请重试。"
+			return
 		picker.popup_centered_ratio(0.8)
 	else:
 		space_pause.button_pressed = false
@@ -430,12 +490,13 @@ func _action(action: StringName) -> void:
 
 
 func _apply_midi(source: MidiScore) -> void:
-	var converted: String = source.arrange(current_bank, MAX_SCORE_CHARS)
+	var converted: String = source.arrange(current_bank, MAX_SCORE_CHARS, _chromatic())
 	if converted.is_empty():
 		message.text = source.error
 		return
 	midi = source
 	midi_bank = current_bank
+	midi_chromatic = _chromatic()
 	imported_times = source.times
 	imported_text = converted
 	editor.text = converted
@@ -444,17 +505,25 @@ func _apply_midi(source: MidiScore) -> void:
 
 
 func _poll_score(accept: bool) -> void:
-	for ext in ["mid","midi","txt","json","cancel","error"]:
+	for ext in ["mid","midi","txt","json","cancel","error","unavailable"]:
 		var path := ios_folder.path_join(".picked-score." + ext)
 		if not FileAccess.file_exists(path):
 			continue
 		score_waiting = false
 		if accept and ext != "cancel":
-			if ext == "error":
+			if ext == "unavailable":
+				message.text = "无法打开系统文件选择器，请重试。"
+			elif ext == "error":
 				message.text = "请选择不超过 1 MB 的 TXT、JSON 或 MIDI 文件。"
 			else:
 				_load_file(path)
 		DirAccess.remove_absolute(path)
+	if accept and score_waiting and Time.get_ticks_msec() - score_started > 3000:
+		var pending := ios_folder.path_join(".score-request")
+		if FileAccess.file_exists(pending):
+			DirAccess.remove_absolute(pending)
+			score_waiting = false
+			message.text = "无法打开系统文件选择器，请重试。"
 
 func _load_file(path: String) -> void:
 	var file := FileAccess.open(path, FileAccess.READ)
@@ -530,7 +599,7 @@ func _show_error(parser: TextScore) -> void:
 func _start(auto_play := false) -> void:
 	if closing:
 		return
-	if midi != null and editor.text == imported_text and midi_bank != current_bank:
+	if midi != null and editor.text == imported_text and (midi_bank != current_bank or midi_chromatic != _chromatic()):
 		message.text = midi.error
 		return
 	var score := editor.text
@@ -553,6 +622,11 @@ func _start(auto_play := false) -> void:
 	if parsed.size() > MAX_STEPS:
 		message.text = "谱面过长，请分段练习。"
 		return
+	for notes in parsed:
+		for pad in notes:
+			if pad >= 21 and pad not in pads:
+				message.text = "请开启 12 键模式并选择对应音区的旋律乐器。"
+				return
 	base_grid = 4 if parsed == example_steps else 1
 	sections = parser.sections
 	# The included arrangement starts in concert pitch regardless of saved tuning.

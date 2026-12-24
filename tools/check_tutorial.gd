@@ -26,6 +26,7 @@ func _run() -> void:
 	var p = load("res://lyre.tscn").instantiate()
 	root.add_child(p)
 	p.ready_to_save = false
+	p.piano_button.button_pressed = true
 	await create_timer(0.3).timeout
 	p.prefs.config.set_value("player", "tutorial_seen", false)
 	var bank: int = p.bank
@@ -49,7 +50,7 @@ func _run() -> void:
 	assert(guide.step == 1)
 	var touch := InputEventScreenTouch.new()
 	touch.pressed = true
-	touch.position = p.centers[p.active_pads[0]]
+	touch.position = p.centers[p.active_pads.back()]
 	root.push_input(touch, true)
 	touch.pressed = false
 	root.push_input(touch, true)
@@ -120,9 +121,10 @@ func _run() -> void:
 	guide._next()
 	assert(p.rack.state == sound and p.prefs.config.get_value("fx","global",{}) == saved)
 	await create_timer(0.4).timeout
+	assert(p.pages.current_tab == 0 and p.general_scroll.scroll_vertical == 0)
 	guide._try_action()
 	assert(guide.demo_focus and not p.toolbar.visible)
-	touch.position = p.centers[p.active_pads[0]]
+	touch.position = p.centers[p.active_pads.back()]
 	touch.pressed = true
 	root.push_input(touch, true)
 	assert(guide.fingers.has(touch.index))

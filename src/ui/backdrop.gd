@@ -15,10 +15,6 @@ var picker := FileDialog.new()
 var warning := AcceptDialog.new()
 
 func _ready() -> void:
-	if OS.get_name() == "iOS":
-		var documents := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
-		if not documents.is_empty() and FileAccess.file_exists(documents.path_join(".photo-ready")):
-			photo_path = documents.path_join("picked-background.png")
 	set_process(false)
 	mouse_filter = MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -39,15 +35,25 @@ func choose() -> void:
 	if OS.has_feature("mobile"):
 		if waiting:
 			return
-		for suffix in ["", ".cancel", ".error"]:
+		var ios := OS.get_name() == "iOS"
+		if ios:
+			var native_dir := OS.get_environment("GENSHININST_PICKER_DIR")
+			if native_dir.is_empty():
+				show_error("无法打开系统相册，请重试。")
+				return
+			photo_path = native_dir.path_join("picked-background.png")
+		for suffix in ["", ".cancel", ".error", ".unavailable"]:
 			_remove_temp(photo_path + suffix)
 		var folder := ProjectSettings.globalize_path(photo_path).get_base_dir()
-		if FileAccess.file_exists(folder.path_join(".photo-ready")):
+		if ios or FileAccess.file_exists(folder.path_join(".photo-ready")):
 			var request := FileAccess.open(folder.path_join(".photo-request"), FileAccess.WRITE)
 			if request:
 				request.close()
 				_wait_for_photo()
 				return
+		if ios:
+			show_error("无法打开系统相册，请重试。")
+			return
 	picker.popup_centered_ratio(0.8)
 
 
@@ -68,13 +74,23 @@ func _process(delta: float) -> void:
 		waiting = false
 		set_process(false)
 		return
-	for suffix in ["", ".cancel", ".error"]:
+	if OS.get_name() == "iOS" and waited > 3.0:
+		var pending := photo_path.get_base_dir().path_join(".photo-request")
+		if FileAccess.file_exists(pending):
+			_remove_temp(pending)
+			waiting = false
+			set_process(false)
+			show_error("无法打开系统相册，请重试。")
+			return
+	for suffix in ["", ".cancel", ".error", ".unavailable"]:
 		if not FileAccess.file_exists(photo_path + suffix):
 			continue
 		waiting = false
 		set_process(false)
 		if suffix.is_empty():
 			import_picture(photo_path)
+		elif suffix == ".unavailable":
+			show_error("无法打开系统相册，请重试。")
 		elif suffix == ".error":
 			show_error("无法读取图片，请选择 PNG、JPEG 或 WebP。")
 		_remove_temp(photo_path + suffix)

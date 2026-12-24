@@ -145,7 +145,7 @@ func parse(data: PackedByteArray, limit: int) -> bool:
 	_bytes = PackedByteArray()
 	return true
 
-func arrange(bank: int, max_chars: int) -> String:
+func arrange(bank: int, max_chars: int, chromatic := false) -> String:
 	error = ""
 	folded = 0
 	approximated = 0
@@ -153,13 +153,14 @@ func arrange(bank: int, max_chars: int) -> String:
 	if spec.has("hits"):
 		error = "请切换到旋律乐器后再导入 MIDI。"
 		return ""
-	var pads := Instruments.active_pads(bank)
+	var pads := Instruments.playable(bank, chromatic)
 	var pitches := {}
 	for i in pads.size():
 		var pad: int = pads[i]
 		if spec.get("layout", "") == "chords" and pad < 7:
 			continue
-		pitches[Instruments.midi(spec, pad, i)] = KEYS[pad]
+		var target := Instruments.target_midi(spec, pad) if chromatic else Instruments.midi(spec, pad, i)
+		pitches[target] = KEYS[Instruments.natural(pad)] + ("#" if pad >= 21 else "")
 	# Precompute nearest playable pitch for each possible transposed note.
 	# Prefer the same pitch class in another octave to changing a note.
 	var mapped := {}
@@ -168,8 +169,8 @@ func arrange(bank: int, max_chars: int) -> String:
 		var best := INF
 		for pitch in pitches:
 			var distance := absi(pitch - n)
-			var chromatic := mini(distance % 12, 12 - distance % 12)
-			var cost := chromatic * 12.0 + distance / 12.0
+			var interval := mini(distance % 12, 12 - distance % 12)
+			var cost := interval * 12.0 + distance / 12.0
 			if cost < best:
 				best = cost
 				mapped[n] = pitch
@@ -231,7 +232,7 @@ func arrange(bank: int, max_chars: int) -> String:
 			else:
 				prefix = "(%+d)" % selected
 		previous = selected
-		var keys := ""
+		var keys := PackedStringArray()
 		for note in notes:
 			var target: int = note - selected
 			var pitch: int = mapped[target]
@@ -241,8 +242,8 @@ func arrange(bank: int, max_chars: int) -> String:
 				approximated += 1
 			var key: String = pitches[pitch]
 			if key not in keys:
-				keys += key
-		var token := keys if keys.length() == 1 else "[" + keys + "]"
+				keys.append(key)
+		var token := keys[0] if keys.size() == 1 else "[" + "".join(keys) + "]"
 		token = prefix + token
 		length += token.length() + (0 if lines.is_empty() else 1)
 		if length > max_chars:

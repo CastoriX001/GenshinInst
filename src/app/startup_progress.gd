@@ -127,7 +127,7 @@ func _draw() -> void:
 			var half := Rect2(1062-width if side < 0 else 1062,600,width,76)
 			_piece(half,half.get_center()-Vector2(0,30-14*(1-sub)),sub)
 	draw_set_transform(Vector2.ZERO)
-	var alpha := smoothstep(2.03, 2.53, elapsed) * (1.0 - fade)
+	var alpha := smoothstep(0.0, 0.40, elapsed) * (1.0 - fade)
 	if alpha > 0:
 		var unit := minf(size.x/1920.0, size.y/1080.0)
 		var points := maxi(10, roundi(unit*24))

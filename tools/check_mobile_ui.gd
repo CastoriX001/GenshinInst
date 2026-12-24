@@ -23,8 +23,13 @@ func _click_at(point: Vector2) -> void:
 
 func _run() -> void:
 	var player = load("res://lyre.tscn").instantiate()
+	if player.prefs.config.has_section_key("player", "slide"):
+		player.prefs.config.erase_section_key("player", "slide")
 	root.add_child(player)
+	assert(player.slide_button.button_pressed)
 	player.ready_to_save = false
+	player.piano_button.button_pressed = false
+	player.slide_button.button_pressed = false
 	for i in 6:
 		await process_frame
 	assert(not player.practice.visible)
@@ -63,14 +68,42 @@ func _run() -> void:
 	player._input(shortcut)
 	assert(player.instrument_selector.closing and not player.pedal_held)
 	await create_timer(0.22).timeout
-	assert(player.bank_preview.stream == player.samples[player.active_pads[player.active_pads.size() >> 1]])
+	const Banks = preload("res://src/performance/instruments.gd")
 	var previous: int = player.bank
-	player._select_bank(previous + 1)
+	var first: int = Banks.PREVIEWS[Banks.BANKS[previous].id][0]
+	assert(player.bank_preview.stream == player.samples[player.active_pads[first]])
+	var next_button := player.toolbar.get_children().filter(func(child): return child is TextureButton and child.texture_normal.resource_path.ends_with("/Add.svg"))[0] as TextureButton
+	next_button.pressed.emit()
 	while player.loading_index >= 0:
 		await process_frame
-	assert(player.bank != previous and player.bank_preview.stream == player.samples[player.active_pads[player.active_pads.size() >> 1]])
+	assert(player.bank == (previous + 1) % Banks.BANKS.size() and player.bank_preview.stream == null)
+	var prev_button := player.toolbar.get_children().filter(func(child): return child is TextureButton and child.texture_normal.resource_path.ends_with("/miner.svg"))[0] as TextureButton
+	player.effects.stop()
+	prev_button.pressed.emit()
+	while player.loading_index >= 0:
+		await process_frame
+	assert(player.bank == previous and not player.effects.playing and player.bank_preview.stream == null)
+	player.instrument_picker.item_selected.emit(Banks.saved_index("vocal"))
+	while player.loading_index >= 0:
+		await process_frame
+	assert(player.bank == Banks.saved_index("vocal") and player.bank_preview.stream == player.samples[0])
+	for drum in ["juju", "arataki"]:
+		player._preview_bank(Banks.saved_index(drum))
+		var heard := []
+		var window := create_timer(0.35)
+		while window.time_left > 0:
+			for i in player.preview_hits.size():
+				if player.preview_hits[i].playing and not heard.has(i):
+					heard.append(i)
+			await process_frame
+		assert(heard == [0, 1, 2])
+	player._preview_bank(Banks.saved_index("juju"))
+	next_button.pressed.emit()
+	await create_timer(0.3).timeout
+	for hit in player.preview_hits:
+		assert(not hit.playing and hit.stream == null)
 	player._select_bank(previous, true)
-	var horn := preload("res://src/performance/instruments.gd").saved_index("horn")
+	var horn := Banks.saved_index("horn")
 	player._preview_bank(horn)
 	await create_timer(0.30).timeout
 	assert(player.bank_preview.playing)
@@ -82,6 +115,22 @@ func _run() -> void:
 	print("Two-step restore and short horn previews PASS")
 	player.drawer.show()
 	player._position_drawer(1.0)
+	player.pages.current_tab = 0
+	await process_frame
+	await process_frame
+	var general: ScrollContainer = player.general_scroll
+	assert(general.is_ancestor_of(player.piano_button) and general.is_ancestor_of(player.slide_button))
+	var volume_slider: HSlider = general.find_children("*", "HSlider", true, false)[1]
+	var saved_volume := volume_slider.value
+	var wheel := InputEventMouseButton.new()
+	wheel.position = volume_slider.get_global_rect().get_center()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	wheel.pressed = true
+	root.push_input(wheel, true)
+	await process_frame
+	assert(general.scroll_vertical > 0 and volume_slider.value == saved_volume)
+	general.scroll_vertical = 0
+	print("General scroll, volume protection and slide default PASS")
 	player.pages.current_tab = player.pages.get_tab_count() - 2
 	for choice in [player.instrument_picker, player.fx_page.scenes, player.fx_page.local, player.fx_page.sync]:
 		if choice != player.instrument_picker:
@@ -125,6 +174,7 @@ func _run() -> void:
 		await process_frame
 		await process_frame
 		assert(player.fx_page.modules.size() == 6)
+		assert(player.fx_page.TAB_ORDER == [0,1,3,4,2,5])
 		for tab in player.fx_page.modules:
 			assert(tab.position.y == 0 and tab.position.x + tab.size.x <= player.SETTINGS_WIDTH + 1)
 			tab.pressed.emit()
@@ -161,6 +211,11 @@ func _run() -> void:
 	_touch(player, 2, touch_point, true)
 	glide.position = player.centers[player.active_pads[-2]]
 	player._input(glide)
+	assert(player.held[touch_pad] == 1 and player.held[player.active_pads[-2]] == 0)
+	_touch(player, 2, glide.position, false)
+	player.slide_button.button_pressed = true
+	_touch(player, 2, touch_point, true)
+	player._input(glide)
 	assert(player.held[touch_pad] == 0 and player.held[player.active_pads[-2]] == 1)
 	_touch(player, 2, glide.position, false)
 	assert(player.owners.is_empty())
@@ -183,6 +238,45 @@ func _run() -> void:
 	player._select_bank(0, true)
 	player.prefs.keys = player.prefs.letter_codes(player.prefs.DEFAULT_KEYS + player.prefs.PITCH_DEFAULTS)
 	player.delay_ms = 0
+	player.piano_button.button_pressed = true
+	assert(player.active_pads.size() == 36)
+	for row in 3:
+		var prev_x := -INF
+		for col in 12:
+			var pad: int = [0,21,1,22,2,3,23,4,24,5,25,6][col]
+			pad += row * (5 if pad >= 21 else 7)
+			var center: Vector2 = player.centers[pad]
+			assert(is_equal_approx(center.y, player.centers[row*7].y))
+			assert(center.x - prev_x >= player.radius * 2 and player._pad_at(center) == pad)
+			prev_x = center.x
+	var shifted := InputEventKey.new()
+	shifted.keycode = KEY_A
+	shifted.shift_pressed = true
+	shifted.pressed = true
+	player._input(shifted)
+	_touch(player, 4, player.centers[7], true)
+	assert(player.held[26] == 1 and player.held[7] == 1)
+	shifted.shift_pressed = false
+	shifted.pressed = false
+	player._input(shifted)
+	assert(player.held[26] == 0 and player.held[7] == 1)
+	var saved_layout: Dictionary = player.prefs.values.duplicate()
+	for extreme in [1, 2]:
+		for setting in player.prefs.options:
+			player.prefs.values[setting] = player.prefs.options[setting][extreme]
+		player._layout()
+		for pad in player.active_pads:
+			var point: Vector2 = player.centers[pad]
+			assert(point.x >= player.safe_margin + player.radius - 0.1)
+			assert(point.x <= player.size.x - player.safe_margin - player.radius + 0.1)
+			assert(point.y >= player.radius and point.y + player.radius <= player.size.y)
+			assert(player._pad_at(point) == pad)
+	player.prefs.values.merge(saved_layout, true)
+	player._layout()
+	player.piano_button.button_pressed = false
+	assert(player.owners.is_empty() and player.active_pads.size() == 21)
+	player._stop_voices()
+	print("12 pads per row, Shift and multi-touch PASS")
 	player.fx_page.scenes.item_selected.emit(player.rack.SCENES.keys().find("星海微光"))
 	var light_slot: int = player._strike(0, player.samples[0], 1.0, -18.0)
 	assert(player.shimmer_sends[light_slot].playing)
@@ -234,7 +328,7 @@ func _run() -> void:
 	player._select_bank(0, true)
 	assert(not player.releases.is_empty())
 	assert(player.owners.is_empty() and player.sustained_slots.is_empty() and player.fades.is_empty())
-	assert(player.held.count(0) == 21 and not player.voices.any(func(v): return v.playing))
+	assert(player.held.count(0) == player.held.size() and not player.voices.any(func(v): return v.playing))
 	player.rack.choose_scene(1)
 	var state = player.rack.state.duplicate(true)
 	var lesson = player.practice
@@ -297,6 +391,24 @@ func _run() -> void:
 		assert(point.x >= player.safe_margin + player.radius and point.x <= player.size.x - player.safe_margin - player.radius)
 		assert(point.y + player.radius < player.size.y)
 	player.practice.present(player.active_pads)
+	var panel = player.practice
+	panel.editor.text = "A S D"+ "\n[QZ] F"
+	panel.imported_text = panel.editor.text
+	panel.imported_times = [0.0, 0.2, 0.5, 0.8, 1.0]
+	var bpm: float = panel.tempo.value
+	panel.editor.select(0, 0, 0, 1)
+	panel.clear_score.pressed.emit()
+	await process_frame
+	assert(panel.editor.text.is_empty() and panel.clear_score.text == "清空" and panel.clear_score.disabled and panel.message.text.is_empty())
+	panel.editor.undo()
+	await process_frame
+	assert(not panel.clear_score.disabled and panel.editor.text == panel.imported_text and panel.imported_times.size() == 5 and panel.tempo.value == bpm)
+	panel._layout_editor(player.size.y * 0.55)
+	await process_frame
+	await process_frame
+	assert(panel.editor.size.x > 450 and panel.editor.size.y >= 94)
+	assert(panel.editor.get_theme_font_size("font_size") == 21)
+	assert(panel.card.get_global_rect().end.y <= player.size.y * 0.45 + 2)
 	player.practice._layout_editor(player.size.y * 2)
 	await process_frame
 	await process_frame
@@ -304,15 +416,27 @@ func _run() -> void:
 	assert(player.practice.card.get_global_rect().end.y <= player.size.y * 0.27)
 	assert(player.practice.score_done.visible)
 	assert(player.practice.score_done.global_position.x >= player.practice.editor.get_global_rect().end.x)
+	assert(panel.clear_score.get_parent() == panel.score_row)
+	assert(panel.clear_score.get_global_rect().end.x <= panel.score_done.global_position.x)
+	panel.clear_score.pressed.emit()
+	assert(panel.editor.text.is_empty())
+	panel.editor.insert_text_at_caret("Q")
+	await process_frame
+	assert(panel.clear_score.text == "清空" and not panel.clear_score.disabled and panel.editor.text == "Q")
 	player.practice.score_done.pressed.emit()
+	assert(panel.clear_score.get_parent() == panel.status_row)
+	print("Silent live switching, fixed Clear button PASS")
 	player.practice.tempo.get_line_edit().grab_focus()
 	player.practice._layout_editor(player.size.y * 0.56)
 	await process_frame
 	await process_frame
 	assert(player.practice.tempo_done.visible and not player.practice.score_row.visible)
+	assert(panel.tempo.size.y >= 60 and panel.tempo.get_line_edit().get_theme_font_size("font_size") == 21)
 	assert(absf(player.practice.card.get_global_rect().end.y - player.size.y * 0.44) < 2)
 	player.practice.tempo_done.pressed.emit()
 	assert(player.practice.score_row.visible and not player.practice.score_done.visible)
+	assert(panel.card.custom_minimum_size == Vector2(676,442) and panel.editor.get_theme_font_size("font_size") == 18)
+	print("Expanded score and BPM keyboard layouts PASS")
 	player.practice.dismiss()
 	await create_timer(0.25).timeout
 	for locale in ["en", "zh_CN"]:

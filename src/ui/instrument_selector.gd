@@ -173,9 +173,9 @@ func _guide_selection() -> void:
 	description.add_theme_color_override("font_color", GOLD)
 	if changed:
 		if guide_keyboard:
-			description.text = "Press Space or Enter to hear one note. Your instrument stays the same." if guide_english else "按空格或回车试听一个音符。教程会保留原来的乐器。"
+			description.text = "Press Space or Enter to hear the instrument. Your instrument stays the same." if guide_english else "按空格或回车试听音色。教程会保留原来的乐器。"
 		else:
-			description.text = "Tap Preview to hear one note. Your instrument stays the same." if guide_english else "轻点「试听」，听一个音符。教程会保留原来的乐器。"
+			description.text = "Tap Preview to hear the instrument. Your instrument stays the same." if guide_english else "轻点「试听」，听听音色。教程会保留原来的乐器。"
 	elif guide_keyboard:
 		description.text = "Use ← → or Q and E to choose another instrument. You can also drag or click the arrows." if guide_english else "按方向键 ← → 或 Q、E 换一件乐器。也可以拖动轮盘或点击两侧箭头。"
 	else:

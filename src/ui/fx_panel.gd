@@ -4,8 +4,8 @@ signal edited
 const Choice = preload("res://src/ui/glass_choice.gd")
 const Rack = preload("res://src/performance/performance_fx.gd")
 var rack: Rack
-# Tone, modulation, time, space, octave tail and final width.
-const TAB_ORDER := [2, 3, 1, 0, 4, 5]
+# Display order only. Saved effects retain their original group IDs.
+const TAB_ORDER := [0, 1, 3, 4, 2, 5]
 var group: int = TAB_ORDER[0]
 var master := Button.new()
 var scenes := Choice.new()

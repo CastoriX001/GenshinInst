@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 120 120">
+  <!-- Leave the upper left open for the accidental. -->
+  <g fill="#fff">
+    <path opacity=".64" d="M27 21A51.5 51.5 0 0 1 111 53Q108 51 106 45A49 49 0 0 0 27 21ZM111 67A51.5 51.5 0 0 1 10 73Q13 75 16 82A49 49 0 0 0 106 75Q108 69 111 67Z"/>
+    <path d="M109 51Q110 58 116 60Q110 62 109 69Q108 62 102 60Q108 58 109 51Z"/>
+  </g>
+</svg>

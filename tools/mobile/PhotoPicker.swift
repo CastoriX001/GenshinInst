@@ -6,10 +6,16 @@ import ImageIO
 // Only the selected item is readable. No full-library authorization.
 private final class BackgroundPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     static let shared = BackgroundPicker()
-    let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GenshinInstPicker", isDirectory: true)
     var changes: DispatchSourceFileSystemObject?
 
     func watch() {
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in [".score-request", ".photo-request"] {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            }
+        } catch { return }
         NotificationCenter.default.addObserver(self, selector: #selector(keyboard(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboard(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         try? Data("0".utf8).write(to: folder.appendingPathComponent(".keyboard-ratio"))
@@ -20,13 +26,21 @@ private final class BackgroundPicker: NSObject, PHPickerViewControllerDelegate, 
         source.setEventHandler { [weak self] in self?.checkRequest() }
         changes = source
         source.resume()
-        try? Data().write(to: folder.appendingPathComponent(".score-ready"))
-        try? Data().write(to: folder.appendingPathComponent(".photo-ready"))
+        // Publish the exact sandbox path only after the watcher is live.
+        setenv("GENSHININST_PICKER_DIR", folder.path, 1)
     }
 
     var window: UIWindow? {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }.first(where: { $0.isKeyWindow })
+    }
+
+    var presenter: UIViewController? {
+        guard var host = window?.rootViewController else { return nil }
+        while let sheet = host.presentedViewController { host = sheet }
+        guard host.viewIfLoaded?.window != nil, !host.isBeingDismissed else { return nil }
+        host.view.endEditing(true)
+        return host
     }
 
     @objc func keyboard(_ note: Notification) {
@@ -68,8 +82,7 @@ private final class BackgroundPicker: NSObject, PHPickerViewControllerDelegate, 
     func checkRequest() {
         let score = folder.appendingPathComponent(".score-request")
         if (try? FileManager.default.removeItem(at: score)) != nil {
-            guard var host = window?.rootViewController else { scoreResult(".error"); return }
-            while let sheet = host.presentedViewController { host = sheet }
+            guard let host = presenter else { scoreResult(".unavailable"); return }
             let chooser = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText, .json, .midi], asCopy: true)
             chooser.delegate = self
             host.present(chooser, animated: true)
@@ -77,10 +90,7 @@ private final class BackgroundPicker: NSObject, PHPickerViewControllerDelegate, 
         }
         let request = folder.appendingPathComponent(".photo-request")
         do { try FileManager.default.removeItem(at: request) } catch { return }
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard var host = scenes.flatMap({ $0.windows }).first(where: { $0.isKeyWindow })?.rootViewController
-        else { finish(".error"); return }
-        while let sheet = host.presentedViewController { host = sheet }
+        guard let host = presenter else { finish(".unavailable"); return }
         var config = PHPickerConfiguration()
         config.filter = .images
         config.selectionLimit = 1
