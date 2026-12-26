@@ -41,6 +41,7 @@ func _initialize() -> void:
 					assert(uses[sample.x] <= 3)
 			if bank == 0 and shift in [12,24]:
 				print("Lyre +",shift," overflow sample use ",uses)
+	_check_octave_voices()
 	var parser := preload("res://src/score/text_score.gd").new()
 	assert(parser.parse("A# S♭ 1# [AA#]", false) == [[26], [26], [26], [7,26]])
 	assert(parser.parse("D#", false).is_empty())
@@ -80,5 +81,53 @@ func _initialize() -> void:
 	assert(midi.parse((header + scale).hex_decode(), 100))
 	assert(midi.arrange(0, 50000) == "(^+1)A S D F G H J")
 	assert(midi.approximated == 0)
+	assert(midi.arrange(0, 50000, true) == "A# S# F F# G# H# Q")
+	# D6 needs three semitone taps from B5, but only one octave tap from D5.
+	assert(midi.parse((header + _track("00905650")).hex_decode(), 100))
+	assert(midi.arrange(0, 50000, true) == "(^+12)W")
+	assert(midi.folded == 0 and midi.approximated == 0)
 	print("MIDI PASS")
 	quit()
+
+# Stress the full range at once so a wrapped note cannot hide a collision.
+func _check_octave_voices() -> void:
+	const Banks := preload("res://src/performance/instruments.gd")
+	const Fingering := preload("res://src/score/chromatic_fingering.gd")
+	var checked := 0
+	for bank in Banks.BANKS.size():
+		var spec: Dictionary = Banks.BANKS[bank]
+		if spec.has("hits"):
+			continue
+		var pads := Banks.playable(bank, true)
+		var samples := Banks.load_bank(bank)
+		assert(not samples.is_empty())
+		var maps := {}
+		for base in [-24, -13, 0, 4, 23, 24]:
+			var steps := []
+			var sections: Array[Dictionary] = []
+			for shift in range(-24, 25):
+				steps.append(pads.duplicate())
+				sections.append({"transpose": shift})
+			Fingering.adapt(bank, steps, sections, base, true)
+			for i in steps.size():
+				var shift: int = base + sections[i].transpose
+				assert((shift - base) % 12 == 0 and absi(shift) <= 24)
+				assert(steps[i].size() == pads.size())
+				var original := clampi(base + i - 24, -24, 24)
+				var seen := {}
+				var offsets: Dictionary = sections[i].get("voice_offsets", {})
+				for j in pads.size():
+					var key: int = steps[i][j]
+					assert(key in pads and not seen.has(key))
+					seen[key] = true
+					var tuning := shift + int(offsets.get(key, 0))
+					if not maps.has(tuning):
+						maps[tuning] = Banks.chromatic_map(bank, tuning)
+					var pair: Vector2i = maps[tuning][key]
+					assert(samples[pair.x] != null)
+					if spec.get("layout") == "chords" and pads[j] < 7:
+						assert(pair == Vector2i(pads[j], original))
+					else:
+						assert(Banks.midi(spec, pair.x, 0) + pair.y == Banks.target_midi(spec, pads[j]) + original)
+					checked += 1
+	print("Octave-only wide chords PASS, voices checked ", checked)

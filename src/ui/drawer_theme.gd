@@ -89,6 +89,10 @@ static func apply(panel: Panel) -> void:
 	theme.set_color("font_selected_color", "TabContainer", Color("#ffe5a6"))
 	theme.set_color("font_unselected_color", "TabContainer", Color("#edf5f5"))
 	theme.set_color("font_hovered_color", "TabContainer", Color("#ffe4a8"))
+	slider_theme(theme)
+	panel.theme = theme
+
+static func slider_theme(theme: Theme) -> void:
 	for state in ["slider", "grabber_area", "grabber_area_highlight"]:
 		var track := box(Color("#ffffff52") if state == "slider" else Color("#f6d795"), 3)
 		track.content_margin_top = 3
@@ -104,7 +108,6 @@ static func apply(panel: Panel) -> void:
 	for state in ["grabber", "grabber_highlight"]:
 		theme.set_icon(state, "HSlider", thumb)
 		theme.set_icon(state, "VSlider", thumb)
-	panel.theme = theme
 
 static func modal_card(card: PanelContainer) -> void:
 	var paper := box(Color("#102f40d9"), 16, Color("#ffe4a850"))
@@ -114,16 +117,76 @@ static func modal_card(card: PanelContainer) -> void:
 	card.add_theme_stylebox_override("panel", paper)
 
 
-static func modal_rule() -> Control:
-	var rule := Control.new()
-	rule.custom_minimum_size.y = 2
-	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rule.draw.connect(func():
-		rule.draw_line(Vector2(0, 1), Vector2(rule.size.x, 1), Color("#ffe4a85c"), 1)
-		rule.draw_line(Vector2(0, 1), Vector2(84, 1), Color("#ffe4a8"), 3))
-	rule.resized.connect(rule.queue_redraw)
-	return rule
+static func modal_header(title: String, dismiss: Callable, artwork: Texture2D = null, actions: HBoxContainer = null) -> VBoxContainer:
+	var stack := VBoxContainer.new()
+	stack.add_theme_constant_override("separation", 12 if artwork else 8)
+	var row := HBoxContainer.new()
+	stack.add_child(row)
+	row.add_theme_constant_override("separation", 10)
+	if artwork:
+		var balance := Control.new()
+		balance.custom_minimum_size.x = 40
+		row.add_child(balance)
+		var wordmark := TextureRect.new()
+		wordmark.texture = artwork
+		wordmark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		wordmark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		wordmark.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		wordmark.custom_minimum_size.y = 86
+		wordmark.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		row.add_child(wordmark)
+	else:
+		var heading := Label.new()
+		heading.text = title
+		heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		heading.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		heading.custom_minimum_size.y = 40
+		heading.add_theme_font_size_override("font_size", 20)
+		heading.add_theme_color_override("font_color", PAPER)
+		row.add_child(heading)
+		if actions:
+			row.add_child(actions)
+	var close := TextureButton.new()
+	close.name = "ModalClose"
+	close.texture_normal = preload("res://art/close.svg")
+	close.ignore_texture_size = true
+	close.size_flags_vertical = Control.SIZE_SHRINK_BEGIN if artwork else Control.SIZE_SHRINK_CENTER
+	close.custom_minimum_size = Vector2(40, 40)
+	close.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+	close.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	close.focus_mode = Control.FOCUS_NONE
+	close.tooltip_text = "关闭（Esc）"
+	close.pressed.connect(dismiss)
+	row.add_child(close)
+	close.set_script(load("res://src/ui/button_motion.gd"))
+	close.connect_motion()
+	var divider := ColorRect.new()
+	divider.color = Color("#ffe4a84d")
+	divider.custom_minimum_size.y = 1
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stack.add_child(divider)
+	return stack
 
+static func modal_section(caption: String) -> HBoxContainer:
+	var section := HBoxContainer.new()
+	section.add_theme_constant_override("separation", 12)
+	section.custom_minimum_size.y = 34
+	for text in ["✦", caption]:
+		var label := Label.new()
+		label.text = text
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.add_theme_color_override("font_color", Color("#ffe4a8"))
+		label.add_theme_font_size_override("font_size", 14 if text == "✦" else 18)
+		section.add_child(label)
+	var rule := ColorRect.new()
+	rule.color = Color("#ffe4a845")
+	rule.custom_minimum_size.y = 1
+	rule.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rule.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	section.add_child(rule)
+	return section
 
 static func modal_action(button: Button, primary: bool) -> void:
 	var ink := INK if primary else PAPER

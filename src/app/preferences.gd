@@ -20,6 +20,11 @@ const SPECIAL_KEYS := {
 	KEY_SHIFT: "Shift", KEY_CTRL: "Ctrl", KEY_ALT: "Alt", KEY_META: "Cmd",
 }
 var keys := letter_codes(DEFAULT_KEYS + PITCH_DEFAULTS)
+# Keep the legacy 21 notes + 6 controls and the score alphabet independent.
+const SHARP_DEFAULTS := "12IOP45KL;78,./"
+var sharp_keys := letter_codes(SHARP_DEFAULTS)
+var bank_keys := PackedInt32Array([KEY_LEFT, KEY_RIGHT])
+var direct_enabled := true
 var values := {}
 var config := ConfigFile.new()
 
@@ -41,6 +46,20 @@ func _init() -> void:
 		values[name] = number(name, limits[1], limits[2], limits[3])
 	if not config.has_section_key("player", "safe_margin") and config.has_section_key("player", "safe_edges"):
 		values.safe_margin = maxi(5, default_margin) if config.get_value("player", "safe_edges") else 0
+	_load_bindings()
+
+func _load_bindings() -> void:
+	var saved_banks = config.get_value("player", "bank_keys", bank_keys)
+	if saved_banks is PackedInt32Array and saved_banks.size() == 2:
+		bank_keys = saved_banks.duplicate()
+	var extra = config.get_value("player", "sharp_keys", sharp_keys)
+	if extra is PackedInt32Array and extra.size() == 15:
+		for i in extra.size():
+			if valid_key(extra[i]) and extra[i] != KEY_SHIFT and extra.count(extra[i]) == 1:
+				sharp_keys[i] = extra[i]
+			else:
+				sharp_keys[i] = 0
+	direct_enabled = config.get_value("player", "direct_enabled", true) != false
 	var saved = config.get_value("player", "keys", DEFAULT_KEYS)
 	if saved is String:
 		saved = letter_codes(saved)
@@ -80,6 +99,33 @@ func _init() -> void:
 					saved.append(candidate)
 					break
 		keys = saved
+
+func bank_code(index: int) -> int:
+	var code := bank_keys[index]
+	if not valid_key(code) or code in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META] or code in keys or code in sharp_keys or bank_keys.count(code) > 1:
+		return 0
+	return code
+
+func bind_bank(index: int, code: int) -> bool:
+	var old := bank_keys[index]
+	bank_keys[index] = code
+	if not bank_code(index):
+		bank_keys[index] = old
+		return false
+	return true
+
+func direct_code(index: int) -> int:
+	var code := sharp_keys[index]
+	return code if direct_enabled and code not in keys else 0
+
+func bind_sharp(index: int, code: int) -> bool:
+	if code == KEY_SHIFT or code in keys or not valid_key(code):
+		return false
+	var other := sharp_keys.find(code)
+	if other >= 0 and other != index:
+		return false
+	sharp_keys[index] = code
+	return true
 
 func pads_for(code: int) -> Array[int]:
 	var result: Array[int] = []
@@ -141,10 +187,16 @@ func number(name: String, low: int, high: int, fallback: int) -> int:
 	var stored = config.get_value("player", name, fallback)
 	return clampi(stored, low, high) if stored is int else fallback
 
+func _store_bindings() -> void:
+	config.set_value("player", "bank_keys", bank_keys)
+	config.set_value("player", "keys", keys)
+	config.set_value("player", "sharp_keys", sharp_keys)
+	config.set_value("player", "direct_enabled", direct_enabled)
+
 func save(bank: String, pitch: int, volume: int) -> Error:
 	for name in values:
 		config.set_value("player", name, values[name])
-	config.set_value("player", "keys", keys)
+	_store_bindings()
 	if config.has_section_key("player", "solo"):
 		config.erase_section_key("player", "solo")
 	if config.has_section_key("player", "extra_keys"):

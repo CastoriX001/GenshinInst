@@ -5,6 +5,15 @@ var staged_start := false
 var tutorial: Control
 
 var prefs := preload("res://src/app/preferences.gd").new()
+const EXTRA_BINDING := 27
+const BANK_BINDING := EXTRA_BINDING + 15
+var bank_buttons: Array[Button] = []
+var strict_toggle := CheckButton.new()
+var direct_toggle := CheckButton.new()
+var reset_sharps := Button.new()
+var sharp_grid := GridContainer.new()
+var sharp_buttons: Array[Button] = []
+var key_sources := {}
 var key_buttons: Array[Button] = []
 const PITCH_LABELS := ["降八度", "降半音", "原调", "升半音", "升八度", "延音"]
 const PITCH_STEPS := [-12, -1, 0, 1, 12]
@@ -146,7 +155,6 @@ var loading_index := -1
 var language_picker := Choice.new()
 var settings_heading := Label.new()
 var label_buttons: Array[Button] = []
-var pitch_captions: Array[Label] = []
 var background_buttons: Array[Button] = []
 var slider_labels: Array[Label] = []
 
@@ -169,7 +177,7 @@ func _ready() -> void:
 	key_feedback.resize(Instruments.PAD_COUNT)
 	pad_scales.resize(Instruments.PAD_COUNT)
 	pad_scales.fill(1.0)
-	alternate.resize(Instruments.PAD_COUNT)
+	alternate.resize(2 * Instruments.PAD_COUNT)
 	centers.resize(Instruments.PAD_COUNT)
 	if staged_start:
 		await get_tree().process_frame
@@ -210,7 +218,7 @@ func _ready() -> void:
 		else:
 			_choose_bank(index))
 	for button in find_children("*", "BaseButton", true, false):
-		if button is Choice:
+		if button is Choice or button.get_script() == ButtonMotion:
 			continue
 		button.set_script(ButtonMotion)
 		button.connect_motion()
@@ -227,6 +235,9 @@ func _ready() -> void:
 			fx_page.refresh())
 	practice.visibility_changed.connect(_refresh_pad_hover)
 	practice.changed.connect(_update_practice)
+	practice.jumped.connect(func():
+		_stop_voices()
+		rack.apply(true))
 	practice.preview_step.connect(_preview_step)
 	practice.pitch_changed.connect(_flash_pitch)
 	practice.play_step.connect(_play_step)
@@ -328,6 +339,8 @@ func _sync_shadow(button: Button) -> void:
 	shadow.text = button.text
 	shadow.add_theme_font_size_override("font_size", button.get_theme_font_size("font_size"))
 	shadow.size = button.size
+	shadow.pivot_offset = button.pivot_offset
+	shadow.scale = button.scale
 	shadow.position = button.position + Vector2(0, 1.5)
 
 
@@ -419,8 +432,8 @@ func _build_toolbar() -> void:
 			practice.restart())
 	score_track.lesson = practice
 	toolbar.add_child(score_track)
-	practice_status.position = Vector2(5, 5)
-	practice_status.size = Vector2(126, 70)
+	practice_status.position = Vector2(6, 5)
+	practice_status.size = Vector2(218, 46)
 	practice_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	practice_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	practice_status.clip_text = true
@@ -429,7 +442,7 @@ func _build_toolbar() -> void:
 	practice_status.add_theme_constant_override("shadow_outline_size", 2)
 	practice_status.add_theme_constant_override("shadow_offset_x", 0)
 	practice_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	score_track.add_child(practice_status)
+	score_track.transport.add_child(practice_status)
 	mode_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(mode_layer)
 	unlock_hint.text = "轻点右上方空白处显示「恢复界面」，或按 Esc 退出"
@@ -474,19 +487,8 @@ func _build_toolbar() -> void:
 	pages.size = Vector2(SETTINGS_WIDTH, SETTINGS_HEIGHT - 110)
 	drawer.add_child(pages)
 	general_scroll.name = "常规"
-	general_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	general_scroll.scroll_deadzone = 8
-	general_scroll.gui_input.connect(_scroll_general)
-	preload("res://src/ui/drawer_theme.gd").modal_scroll(general_scroll.get_v_scroll_bar())
 	pages.add_child(general_scroll)
-	var margin := MarginContainer.new()
-	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	margin.add_theme_constant_override("margin_right", 16)
-	margin.add_theme_constant_override("margin_top", 5)
-	margin.add_theme_constant_override("margin_bottom", 12)
-	general_scroll.add_child(margin)
-	var content := VBoxContainer.new()
-	margin.add_child(content)
+	var content := _scroll_content(general_scroll)
 	_build_layout_page()
 	_build_keys_page()
 	_build_instrument_page()
@@ -689,9 +691,6 @@ func _apply_language() -> void:
 		var button := label_buttons[i]
 		button.text = tr(["键位", "唱名", "简谱"][i]).replace(" ", "\n")
 		button.add_theme_font_size_override("font_size", 14 if english else 17)
-	for i in pitch_captions.size():
-		pitch_captions[i].text = tr(PITCH_LABELS[i]).replace(" ", "\n")
-		pitch_captions[i].add_theme_font_size_override("font_size", 14 if english else 16)
 	for option in sliders:
 		var spec: Array = prefs.options[option]
 		sliders[option].tooltip_text = tr("双击恢复默认值 %d") % spec[3]
@@ -740,6 +739,7 @@ func _build_label_modes(content: VBoxContainer) -> void:
 		option.pressed.connect(func():
 			label_mode = i as LabelMode
 			prefs.config.set_value("player", "label_mode", i)
+			_listen(-1)
 			_layout()
 			_save())
 		row.add_child(option)
@@ -797,8 +797,8 @@ func _build_general(content: VBoxContainer) -> void:
 		prefs.config.set_value("player", "delay_ms", delay_ms)
 		if ready_to_save:
 			save_timer.start()
-	# Snap only slider input so fine adjustments retain their exact position.
-	delay.value_changed.connect(func(value): update_delay.call(snappedi(roundi(value), 50)))
+	# Snap only user input to preserve previously saved values.
+	delay.value_changed.connect(func(value): update_delay.call(snappedi(roundi(value), 10)))
 	decrease.pressed.connect(func(): update_delay.call(delay_ms - 10))
 	increase.pressed.connect(func(): update_delay.call(delay_ms + 10))
 	update_delay.call(prefs.number("delay_ms", 0, 1000, 0))
@@ -859,17 +859,18 @@ func _build_general(content: VBoxContainer) -> void:
 	styles.modal_card(card)
 	var column := VBoxContainer.new()
 	card.add_child(column)
-	column.add_theme_constant_override("separation", 17)
-	var title := Label.new()
-	title.text = "退出游戏"
-	title.add_theme_font_size_override("font_size", 23)
-	column.add_child(title)
-	column.add_child(styles.modal_rule())
+	column.add_theme_constant_override("separation", 12)
+	column.add_child(styles.modal_header("退出游戏", _animate_confirmation.bind(false)))
 	var prompt := Label.new()
+	prompt.custom_minimum_size = Vector2(350, 64)
+	prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	prompt.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	prompt.add_theme_color_override("font_color", styles.PAPER)
 	prompt.text = "确定结束演奏并退出游戏？"
 	column.add_child(prompt)
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 14)
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	column.add_child(buttons)
 	var cancel := Button.new()
 	var confirm := Button.new()
@@ -931,9 +932,12 @@ func _release_inputs() -> void:
 	active_pointers.clear()
 	for pad in sustained_slots.keys():
 		_release_sustain(pad)
+	key_sources.clear()
 	owners.clear()
 	control_pointers.clear()
 	held.fill(0)
+	if practice.strict_chords:
+		practice.reset_chord()
 	_update_count()
 	set_process(true)
 
@@ -948,6 +952,26 @@ func _effect(file: String) -> void:
 
 func _piano_active() -> bool:
 	return piano_button.button_pressed and not Instruments.BANKS[bank].has("hits")
+
+func _keyboard_notes(code: int, shifted: bool) -> Array[int]:
+	var result: Array[int] = []
+	if _piano_active() and prefs.direct_enabled and code != 0:
+		var index := prefs.sharp_keys.find(code)
+		if index >= 0 and prefs.direct_code(index) == code and index + 21 in active_pads:
+			result.append(index + 21)
+			return result
+	for note in prefs.pads_for(code):
+		if note in active_pads:
+			result.append(_key_pad(note, shifted))
+	return result
+
+func _binding_label(pad: int, compact := false) -> String:
+	if pad < 21:
+		return prefs.key_label(prefs.keys[pad])
+	var code := prefs.direct_code(pad - 21)
+	if code:
+		return prefs.key_label(code)
+	return ("↑" if compact else "Shift+") + prefs.key_label(prefs.keys[Instruments.natural(pad)])
 
 func _key_pad(note: int, shifted: bool) -> int:
 	var sharp := Instruments.sharp_for(note)
@@ -974,37 +998,53 @@ func _mode_changed(enabled: bool, option: String) -> void:
 		_layout()
 	_save()
 
-func _scroll_general(event: InputEvent) -> void:
+func _scroll_content(scroll: ScrollContainer) -> VBoxContainer:
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.scroll_deadzone = 8
+	scroll.gui_input.connect(_scroll_settings.bind(scroll))
+	preload("res://src/ui/drawer_theme.gd").modal_scroll(scroll.get_v_scroll_bar())
+	var margin := MarginContainer.new()
+	margin.size_flags_horizontal = SIZE_EXPAND_FILL
+	margin.add_theme_constant_override("margin_right", 16)
+	margin.add_theme_constant_override("margin_top", 5)
+	margin.add_theme_constant_override("margin_bottom", 12)
+	scroll.add_child(margin)
+	var content := VBoxContainer.new()
+	margin.add_child(content)
+	return content
+
+func _scroll_settings(event: InputEvent, scroll: ScrollContainer) -> void:
 	# Native touch scrolling handles mobile gestures and inertia.
 	if event.device == InputEvent.DEVICE_ID_EMULATION or DisplayServer.is_touchscreen_available():
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		scroll_start = event.position.y
-		scroll_origin = general_scroll.scroll_vertical
+		scroll_origin = scroll.scroll_vertical
 	elif event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
-		general_scroll.scroll_vertical = scroll_origin + roundi(scroll_start - event.position.y)
+		scroll.scroll_vertical = scroll_origin + roundi(scroll_start - event.position.y)
 
 
 func _build_play_modes(page: VBoxContainer) -> void:
-	var modes := HBoxContainer.new()
-	modes.add_theme_constant_override("separation", 14)
+	var modes := VBoxContainer.new()
+	modes.add_theme_constant_override("separation", 10)
 	page.add_child(modes)
-	piano_button.text = "12 键模式"
-	slide_button.text = "滑动演奏"
+	_setting_switch(piano_button, "12 键模式（实验性）", "每个音区增加五个半音键")
+	_setting_switch(slide_button, "滑动演奏", "按住并滑过琴键，连续弹奏多个音")
 	for button in [piano_button, slide_button]:
 		var option := "piano" if button == piano_button else "slide"
-		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.custom_minimum_size.y = 48
-		for state in ["normal", "hover", "pressed", "hover_pressed"]:
-			var style := drawer.theme.get_stylebox("pressed" if state == "hover_pressed" else state, "Button").duplicate() as StyleBoxFlat
-			style.content_margin_left = 13
-			style.content_margin_right = 12
-			button.add_theme_stylebox_override(state, style)
-		button.add_theme_color_override("font_hover_pressed_color", Color("#fffaf0"))
-		button.focus_mode = Control.FOCUS_NONE
 		button.set_pressed_no_signal(prefs.config.get_value("player", option, button == slide_button))
 		button.toggled.connect(_mode_changed.bind(option))
 		modes.add_child(button)
+	_setting_switch(strict_toggle, "严格跟练", "和弦中的目标键需同时按住")
+	practice.strict_chords = prefs.config.get_value("player", "strict_chords", false) == true
+	strict_toggle.set_pressed_no_signal(practice.strict_chords)
+	strict_toggle.toggled.connect(func(enabled):
+		_release_inputs()
+		practice.strict_chords = enabled
+		practice.reset_chord()
+		prefs.config.set_value("player", "strict_chords", enabled)
+		_save())
+	modes.add_child(strict_toggle)
 
 
 func _build_layout_page() -> void:
@@ -1174,57 +1214,183 @@ func _build_instrument_page() -> void:
 	details.add_child(instrument_description)
 
 
+func _setting_switch(toggle: CheckButton, title: String, detail: String) -> void:
+	var styles := preload("res://src/ui/drawer_theme.gd")
+	toggle.focus_mode = FOCUS_NONE
+	toggle.custom_minimum_size.y = 68
+	toggle.tooltip_text = title
+	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+		var active: bool = state in ["pressed", "hover_pressed"]
+		var fill := Color("#21615faa") if active else Color("#12334999")
+		var box := styles.box(fill, 14, Color("#8edec694") if active else Color("#b3d6db45"))
+		box.content_margin_right = 16
+		toggle.add_theme_stylebox_override(state, box)
+	var lines := VBoxContainer.new()
+	toggle.add_child(lines)
+	lines.mouse_filter = MOUSE_FILTER_IGNORE
+	lines.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	lines.offset_left = 16
+	lines.offset_right = -72
+	lines.alignment = BoxContainer.ALIGNMENT_CENTER
+	for i in 2:
+		var label := Label.new()
+		label.text = title if i == 0 else detail
+		label.clip_text = true
+		label.mouse_filter = MOUSE_FILTER_IGNORE
+		label.add_theme_font_size_override("font_size", 17 if i == 0 else 14)
+		label.add_theme_color_override("font_color", styles.PAPER if i == 0 else Color("#c1dbe0"))
+		lines.add_child(label)
+
+func _register_label(grid: GridContainer, row: int) -> void:
+	var label := Label.new()
+	label.text = ["高音", "中音", "低音"][row]
+	label.custom_minimum_size.x = 38
+	label.add_theme_font_size_override("font_size", 14)
+	label.add_theme_color_override("font_color", Color("#c1dbe0"))
+	grid.add_child(label)
+
+func _note_button(grid: Container, index: int) -> Button:
+	var styles := preload("res://src/ui/drawer_theme.gd")
+	var button := Button.new()
+	button.custom_minimum_size = Vector2(40, 64)
+	button.size_flags_horizontal = SIZE_EXPAND_FILL
+	button.focus_mode = FOCUS_NONE
+	button.clip_text = true
+	button.pressed.connect(_listen.bind(index))
+	grid.add_child(button)
+	# Leave the upper band transparent so the note sits above the keycap.
+	var colors := {"normal": styles.PAPER, "hover": Color("#d6f3eb"),
+		"pressed": styles.TEAL, "disabled": Color("#b6c6c84d")}
+	for state in colors:
+		var cap := styles.box(colors[state], 9)
+		cap.expand_margin_top = -25
+		cap.content_margin_top = 25
+		button.add_theme_stylebox_override(state, cap)
+	var note := Label.new()
+	note.name = "Note"
+	note.mouse_filter = MOUSE_FILTER_IGNORE
+	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	note.add_theme_font_size_override("font_size", 15)
+	note.add_theme_color_override("font_color", Color("#ffe2a4"))
+	button.add_child(note)
+	note.set_anchors_and_offsets_preset(PRESET_TOP_WIDE)
+	note.offset_bottom = 24
+	return button
+
+func _show_binding(button: Button, note: String, caption: String) -> void:
+	var label := button.get_node("Note") as Label
+	label.text = note
+	label.modulate.a = 0.45 if button.disabled else 1.0
+	button.text = caption
+	button.tooltip_text = tr(note) + "  →  " + caption
+	var pixels := 18
+	while pixels > 10 and FONT.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x > 40:
+		pixels -= 1
+	button.add_theme_font_size_override("font_size", pixels)
+
+func _binding_heading(page: VBoxContainer, caption: String) -> void:
+	var heading := Label.new()
+	heading.text = caption
+	heading.add_theme_color_override("font_color", Color("#ffe2a4"))
+	heading.add_theme_font_size_override("font_size", 16)
+	page.add_child(heading)
+
 func _build_keys_page() -> void:
-	var page := VBoxContainer.new()
-	page.name = "键盘映射"
+	var panel := VBoxContainer.new()
+	panel.name = "键盘映射"
+	pages.add_child(panel)
+	panel.add_child(hint)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = SIZE_EXPAND_FILL
+	panel.add_child(scroll)
+	var page := _scroll_content(scroll)
 	page.add_theme_constant_override("separation", 12)
-	pages.add_child(page)
-	page.add_child(hint)
+	_binding_heading(page, "演奏键 · 上方音符，下方键位")
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.custom_minimum_size.y = 32
 	hint.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	var grid := GridContainer.new()
-	grid.columns = 7
-	grid.add_theme_constant_override("h_separation", 11)
-	grid.add_theme_constant_override("v_separation", 10)
+	grid.columns = 8
+	grid.add_theme_constant_override("h_separation", 7)
+	grid.add_theme_constant_override("v_separation", 6)
 	page.add_child(grid)
 	for pad in 21:
-		var button := Button.new()
-		button.custom_minimum_size = Vector2(42, 51)
-		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.focus_mode = Control.FOCUS_NONE
-		button.pressed.connect(_listen.bind(pad))
-		key_buttons.append(button)
-		grid.add_child(button)
+		if pad % 7 == 0:
+			_register_label(grid, pad / 7)
+		key_buttons.append(_note_button(grid, pad))
+	_setting_switch(direct_toggle, "独立半音键", "单键弹奏半音，也可按住 Shift 切换")
+	direct_toggle.set_pressed_no_signal(prefs.direct_enabled)
+	direct_toggle.toggled.connect(func(enabled):
+		_release_inputs()
+		prefs.direct_enabled = enabled
+		_listen(-1)
+		_save())
+	page.add_child(direct_toggle)
+	sharp_grid.columns = 6
+	sharp_grid.add_theme_constant_override("h_separation", 7)
+	sharp_grid.add_theme_constant_override("v_separation", 6)
+	page.add_child(sharp_grid)
+	for row in 3:
+		_register_label(sharp_grid, row)
+		for col in 5:
+			sharp_buttons.append(_note_button(sharp_grid, EXTRA_BINDING + sharp_buttons.size()))
+	reset_sharps.custom_minimum_size.y = 42
+	reset_sharps.text = "恢复默认半音键"
+	reset_sharps.pressed.connect(func():
+		_release_inputs()
+		prefs.sharp_keys = prefs.letter_codes(prefs.SHARP_DEFAULTS)
+		_listen(-1)
+		_save())
+	page.add_child(reset_sharps)
+	_settings_divider(page)
+	_binding_heading(page, "切换乐器")
+	var switches := HBoxContainer.new()
+	switches.add_theme_constant_override("separation", 10)
+	page.add_child(switches)
+	for i in 2:
+		bank_buttons.append(_note_button(switches, BANK_BINDING + i))
+	_binding_heading(page, "移调与延音")
 	var pitch_grid := GridContainer.new()
 	pitch_grid.columns = PITCH_LABELS.size()
-	pitch_grid.add_theme_constant_override("h_separation", 11)
+	pitch_grid.add_theme_constant_override("h_separation", 6)
 	page.add_child(pitch_grid)
-	for caption in PITCH_LABELS:
-		var label := Label.new()
-		label.text = caption
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.add_theme_font_size_override("font_size", 15)
-		pitch_captions.append(label)
-		pitch_grid.add_child(label)
 	for i in PITCH_LABELS.size():
-		var button := Button.new()
-		button.custom_minimum_size = Vector2(62, 42)
-		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.focus_mode = Control.FOCUS_NONE
-		button.pressed.connect(_listen.bind(21 + i))
-		key_buttons.append(button)
-		pitch_grid.add_child(button)
+		key_buttons.append(_note_button(pitch_grid, 21 + i))
 	var reset := Button.new()
 	reset.custom_minimum_size.y = 44
 	reset.text = "恢复默认键位"
 	reset.pressed.connect(func():
 		_release_inputs()
+		prefs.bank_keys = PackedInt32Array([KEY_LEFT, KEY_RIGHT])
 		prefs.keys = prefs.letter_codes(prefs.DEFAULT_KEYS + prefs.PITCH_DEFAULTS)
 		_listen(-1)
 		_save())
 	page.add_child(reset)
 	_listen(-1)
+
+func _degree_label(degree: int, altered: bool, flat: bool, names := false) -> String:
+	var title: String = SOLFEGE[degree]
+	if names:
+		title = ["C", "D", "E", "F", "G", "A", "B"][degree]
+	elif label_mode == LabelMode.NUMBERS:
+		title = str(degree + 1)
+	return title + (("♭" if flat else "♯") if altered else "")
+
+func _mapping_note(pad: int) -> String:
+	var spec: Dictionary = Instruments.BANKS[bank]
+	if spec.has("hits"):
+		var index := active_pads.find(pad)
+		return Instruments.hit_label(bank, index) if index >= 0 else "—"
+	var shift := _manual_pitch()
+	if pad < 7 and spec.get("layout", "") == "chords":
+		return piano.chord_name(pad, shift)
+	var chromatic := _piano_active()
+	var midi := Instruments.target_midi(spec, pad) if chromatic else Instruments.midi(spec, Instruments.natural(pad), 0)
+	var pitch := posmod(midi + shift, 12)
+	var altered := pitch in piano.DARK
+	var flat := altered and (shift < 0 or (shift == 0 and not chromatic))
+	return _degree_label(piano.DEGREES[pitch] + int(flat), altered, flat, label_mode == LabelMode.KEYS)
 
 func _listen(pad: int) -> void:
 	if pad == waiting_key:
@@ -1235,16 +1401,45 @@ func _listen(pad: int) -> void:
 	if not practice.steps.is_empty():
 		_update_practice()
 	waiting_key = pad
+	_refresh_bindings(pad)
+
+func _refresh_bindings(pad: int) -> void:
 	hint.text = "多个音可绑定同一个键。按住延音键踩下踏板。" if pad < 0 else "请按新键，再点一次或按 Esc 取消。"
 	if pad < 0 and _piano_active():
 		hint.text = "按住 Shift 加原键，弹右侧半音。"
+	direct_toggle.visible = _piano_active()
+	sharp_grid.visible = direct_toggle.visible and prefs.direct_enabled
+	reset_sharps.visible = sharp_grid.visible
+	for i in sharp_buttons.size():
+		var button := sharp_buttons[i]
+		var code := prefs.direct_code(i)
+		var caption := prefs.key_label(code) if code else "—"
+		if not code and sharp_grid.visible and pad < 0:
+			hint.text = "— 表示未绑定或已占用，仍可使用 Shift。"
+		button.disabled = not active_pads.is_empty() and i + 21 not in active_pads
+		button.modulate = Color("#8be3d2") if pad == EXTRA_BINDING + i else Color.WHITE
+		_show_binding(button, _mapping_note(21 + i), "…" if pad == EXTRA_BINDING + i else caption)
+	for i in bank_buttons.size():
+		var code := prefs.bank_code(i)
+		var caption := prefs.key_label(code) if code else "—"
+		bank_buttons[i].modulate = Color("#8be3d2") if pad == BANK_BINDING + i else Color.WHITE
+		_show_binding(bank_buttons[i], ["上一件", "下一件"][i], "…" if pad == BANK_BINDING + i else caption)
+		if not code and pad < 0:
+			hint.text = "— 表示快捷键冲突，请重新分配。"
 	for i in key_buttons.size():
 		key_buttons[i].disabled = i < 21 and not active_pads.is_empty() and i not in active_pads
 		key_buttons[i].modulate = Color("#8be3d2") if i == pad else Color.WHITE
 		var label := prefs.key_label(prefs.keys[i])
-		key_buttons[i].text = "…" if i == pad else label
-		key_buttons[i].tooltip_text = label
-		key_buttons[i].add_theme_font_size_override("font_size", 12 if label.length() >= 4 else 16)
+		var caption := "…" if i == pad else label
+		if i < 21:
+			_show_binding(key_buttons[i], _mapping_note(i), caption)
+			continue
+		var index := i - 21
+		var title: String = PITCH_LABELS[index]
+		if TranslationServer.get_locale() == "en":
+			title = ["−12", "−1", "Reset", "+1", "+12", "Sustain"][index]
+		_show_binding(key_buttons[i], title, caption)
+		key_buttons[i].tooltip_text = tr(PITCH_LABELS[index]) + "  →  " + caption
 
 func _rebind(code: int) -> void:
 	if code == KEY_ESCAPE:
@@ -1253,7 +1448,19 @@ func _rebind(code: int) -> void:
 	if not prefs.valid_key(code):
 		hint.text = "暂不支持此键，请换一个键或按 Esc 取消。"
 		return
-	if not prefs.bind_key(waiting_key, code):
+	if waiting_key >= BANK_BINDING:
+		if not prefs.bind_bank(waiting_key - BANK_BINDING, code):
+			hint.text = "此键已占用或为修饰键，请换一个键。"
+			return
+	elif code in prefs.bank_keys and code not in prefs.keys and code not in prefs.sharp_keys:
+		hint.text = "此键已用于切换乐器。"
+		return
+	elif waiting_key >= EXTRA_BINDING:
+		if not prefs.bind_sharp(waiting_key - EXTRA_BINDING, code):
+			hint.text = "此键已占用或为 Shift，请换一个键。"
+			sharp_buttons[waiting_key - EXTRA_BINDING].text = "×"
+			return
+	elif not prefs.bind_key(waiting_key, code):
 		hint.text = "变调和延音需独立键位。"
 		return
 	_release_inputs()
@@ -1336,6 +1543,7 @@ func _toggle_settings() -> void:
 	panel_open = not panel_open
 	if panel_open:
 		drawer_margin = safe_margin
+		_refresh_bindings(waiting_key)
 	_effect("open" if panel_open else "close")
 	if not panel_open:
 		_save()
@@ -1436,7 +1644,7 @@ func _finish_preview() -> void:
 
 func _switch_live(direction: int) -> void:
 	# Live controls never audition, including during a pending menu load.
-	_select_bank(bank + direction)
+	_select_bank((loading_index if loading_index >= 0 else bank) + direction)
 
 
 func _choose_bank(index: int) -> void:
@@ -1512,7 +1720,7 @@ func _apply_bank(index: int, loaded: Array[AudioStream]) -> void:
 		push_error("缺少星宇音源 " + Instruments.BANKS[index].id)
 		return
 	_release_inputs()
-	practice.pending_audio.clear()
+	# Pending score events use the new bank at their original deadlines.
 	for flash in pitch_flashes.values():
 		flash.kill()
 	pitch_flashes.clear()
@@ -1559,6 +1767,8 @@ func _set_pitch(value: int, button_step := 0) -> void:
 		return
 	if practice.guiding():
 		practice.played_pitch = clampi(value, -24, 24)
+		if practice.strict_chords and value != old:
+			practice.reset_chord()
 		_update_practice()
 		return
 	transpose = clampi(value, -24, 24)
@@ -1578,6 +1788,8 @@ func _refresh_pitch_label() -> void:
 	if pitch_label.text == caption:
 		return
 	pitch_label.text = caption
+	if panel_open and pages.current_tab == 2:
+		_refresh_bindings(waiting_key)
 	_sync_shadow(pitch_label)
 
 func _pitch_name(value: int) -> String:
@@ -1690,7 +1902,7 @@ func _flash_pitch(previous: int, target: int, button_step: Variant = null) -> vo
 	var controls := {}
 	if pitch_buttons.has(button_step):
 		controls[button_step] = 1
-	elif target == 0 and practice.current_section().get("pitch_button", 0) == 0:
+	elif target == 0 and not (practice.automatic and _piano_active()) and practice.current_section().get("pitch_button", 0) == 0:
 		controls[0] = 1
 	else:
 		# Take the shortest legal route, e.g. -10 is an octave down and two semitones up.
@@ -1749,6 +1961,7 @@ func _position_track() -> void:
 		control.position.y = header_controls[control] + shift * (0.55 if header_controls[control] < 90 else 1.0)
 	header_shift = shift
 	score_track.position = Vector2(132, 180 + shift)
+	score_track.fit_transport(top)
 	toolbar.queue_redraw()
 
 
@@ -1757,6 +1970,8 @@ func _update_practice() -> void:
 		live_pitch = 0
 	_refresh_pitch_label()
 	var bpm: float = practice.current_section().get("bpm", practice.tempo.value)
+	if not practice.steps.is_empty():
+		bpm *= practice.speed
 	if rack.bpm != bpm:
 		rack.bpm = bpm
 		rack.apply()
@@ -1786,16 +2001,33 @@ func _update_practice() -> void:
 		practice_status.text = tr("练习完成\n%d / %d") % [total, total]
 	elif total and not practice.remaining.is_empty() and practice.played_pitch != practice.target_pitch():
 		var target := practice.target_pitch()
-		practice_status.text = tr("调至 %s\n%+d 半音") % [_pitch_name(target), target - practice.played_pitch]
+		var action := practice.Fingering.next_button(practice.played_pitch, target)
+		var index_button := PITCH_STEPS.find(action)
+		var key := prefs.key_label(prefs.keys[21 + index_button])
+		var label := tr(PITCH_LABELS[index_button]) + " " + key
+		if FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 206:
+			label = ("↺" if action == 0 else "%+d" % action) + " " + key
+		practice_status.text = tr("调至 %s\n%s") % [_pitch_name(target), label]
 	elif total and practice.remaining.is_empty():
 		practice_status.text = tr("空拍\n%d / %d") % [index + 1, total]
 	elif total:
 		var keys := PackedStringArray()
 		for pad in practice.remaining:
-			keys.append(("Shift+" if pad >= 21 else "") + prefs.key_label(prefs.keys[Instruments.natural(pad)]))
-		var prompt := " + ".join(keys)
-		if FONT.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 118:
-			prompt = tr("%d 键合奏") % keys.size()
+			var binding := _binding_label(pad)
+			if binding not in keys:
+				keys.append(binding)
+		var prompt := " · ".join(keys)
+		if practice.strict_chords:
+			for note in practice.remaining:
+				if note >= 21 and prefs.direct_code(note - 21) == 0:
+					var base := prefs.keys[Instruments.natural(note)]
+					if prefs.key_label(base) in keys:
+						prompt = tr("请触控或改键")
+						break
+		if FONT.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 206:
+			prompt = " ".join(keys)
+			if FONT.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 206:
+				prompt = tr("%d 键合奏") % keys.size()
 		practice_status.text = tr("跟练  %d / %d\n%s") % [practice.position_in_score + 1, total, prompt]
 	toolbar.queue_redraw()
 	queue_redraw()
@@ -1878,11 +2110,13 @@ func _draw() -> void:
 			continue
 		_draw_pulse(self, point, strength, radius, spec)
 
-	if label_mode == LabelMode.KEYS:
+	if label_mode == LabelMode.KEYS or practice.guiding():
 		var pixel_scale := get_viewport().get_stretch_transform().get_scale().y
 		for pad in active_pads:
-			var key := prefs.key_label(prefs.keys[Instruments.natural(pad)])
-			_draw_keycap(self, centers[pad] + Vector2(0, radius * 1.06), ("↑" if pad >= 21 else "") + key, pixel_scale)
+			if label_mode != LabelMode.KEYS and pad not in practice.remaining:
+				continue
+			var key := _binding_label(pad, true)
+			_draw_keycap(self, centers[pad] + Vector2(0, radius * 1.06), key, pixel_scale)
 
 
 func _draw_melodic(bounds: Rect2, midi: int, shift: int, accent: Color, pressed_face: Color, blend: float) -> void:
@@ -1915,13 +2149,10 @@ func _draw_melodic(bounds: Rect2, midi: int, shift: int, accent: Color, pressed_
 			draw_texture_rect(PAD_HALO, badge, false, Color.WHITE if flat else face_color)
 			draw_texture_rect(PAD_FLAT_TINT if flat else PAD_SHARP, badge, false, tint.darkened(0.12).lerp(Color.WHITE, 0.0 if flat else blend))
 	draw_texture_rect(note_images[glyph], glyph_bounds, false, tint.lerp(Color.WHITE, blend))
-	var numeric := label_mode == LabelMode.NUMBERS
-	var caption: String = str(glyph + 1) if numeric else SOLFEGE[glyph]
+	var caption := _degree_label(glyph, altered, flat)
 	var ink := tint.darkened(0.22)
 	if not altered and Instruments.BANKS[bank].id == "echo":
 		ink = Color("#859ac9")
-	if altered:
-		caption += "♭" if flat else "♯"
 	var px := _font_px(r * 0.44)
 	if altered:
 		var width := FONT.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
@@ -2027,6 +2258,8 @@ func _play(pad: int, auto_duration := -1.0, section := {}) -> void:
 	var automatic := auto_duration >= 0.0
 	var spec: Dictionary = Instruments.BANKS[bank]
 	var semitones := _score_pitch(section) if automatic else _manual_pitch()
+	if automatic and section.has("voice_offsets"):
+		semitones += int(section.voice_offsets.get(pad, 0))
 	var selection := _selection(pad, semitones)
 	var sample := samples[selection.x]
 	var pitch := pow(2.0, selection.y / 12.0)
@@ -2036,11 +2269,14 @@ func _play(pad: int, auto_duration := -1.0, section := {}) -> void:
 		await get_tree().create_timer(delay_ms / 1000.0).timeout
 		if generation != input_generation:
 			return
-	var slot := _strike(pad, sample, pitch, level)
-	sustained_slots[pad] = slot
 	if automatic:
-		_release_sustain(pad, auto_duration)
-	elif held[pad] == 0:
+		# The same pad may simultaneously be held by a person.
+		var auto_pad := Instruments.PAD_COUNT + pad
+		_ensure_voices(auto_pad + 1)
+		_schedule_release(_strike(auto_pad, sample, pitch, level), auto_duration)
+		return
+	sustained_slots[pad] = _strike(pad, sample, pitch, level)
+	if held[pad] == 0:
 		_release_sustain(pad)
 
 
@@ -2049,6 +2285,9 @@ func _release_sustain(pad: int, wait := 0.0) -> void:
 		return
 	var slot: int = sustained_slots[pad]
 	sustained_slots.erase(pad)
+	_schedule_release(slot, wait)
+
+func _schedule_release(slot: int, wait: float) -> void:
 	var spec: Dictionary = Instruments.BANKS[bank]
 	var attack: float = spec.get("attack_seconds", 0.035)
 	var delay := maxf(wait, attack - voices[slot].get_playback_position())
@@ -2128,6 +2367,7 @@ func _assign(source: String, pad: int, allow_strike := true) -> void:
 		held[previous] -= 1
 		if held[previous] == 0:
 			_release_sustain(previous)
+			practice.release_note(previous)
 		owners.erase(source)
 	if pad >= 0:
 		owners[source] = pad
@@ -2209,6 +2449,12 @@ func _pointer(source: String, point: Vector2, pressed: bool, dragging := false) 
 		_assign(source, pad)
 
 func _input(event: InputEvent) -> void:
+	# Release the exact inputs captured at key-down, even behind menus.
+	if event is InputEventKey and not event.pressed:
+		var released: int = event.physical_keycode if event.physical_keycode else event.keycode
+		for source in key_sources.get(released, []):
+			_assign(source, -1)
+		key_sources.erase(released)
 	# End existing notes before any overlay can consume the release. Leave GUI
 	# delivery intact so sliders, piano controls and the wheel can also release.
 	if event is InputEventScreenTouch and (event.canceled or not event.pressed):
@@ -2240,7 +2486,7 @@ func _input(event: InputEvent) -> void:
 		return
 	if practice.visible:
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and not practice.picker.visible:
-			practice.dismiss()
+			practice.back()
 			get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouse and event.device != InputEvent.DEVICE_ID_EMULATION:
@@ -2252,8 +2498,16 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if instrument_selector.visible:
+		if instrument_selector.scroll_input(event):
+			get_viewport().set_input_as_handled()
+			return
 		if event is InputEventKey:
-			instrument_selector.handle_key(event)
+			var wheel_code: int = event.physical_keycode if event.physical_keycode else event.keycode
+			if wheel_code and wheel_code in [prefs.bank_code(0), prefs.bank_code(1)]:
+				if event.pressed and not event.echo:
+					instrument_selector.step(-1 if wheel_code == prefs.bank_code(0) else 1)
+			else:
+				instrument_selector.handle_key(event)
 			get_viewport().set_input_as_handled()
 		return
 	if about.visible:
@@ -2279,6 +2533,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey:
 		var code: int = event.physical_keycode if event.physical_keycode else event.keycode
+		if code and not panel_open and code in [prefs.bank_code(0), prefs.bank_code(1)]:
+			if event.pressed and not event.echo:
+				_switch_live(-1 if code == prefs.bank_code(0) else 1)
+			get_viewport().set_input_as_handled()
+			return
 		var pad := prefs.keys.find(code, 21)
 		if pad == 26:
 			get_viewport().set_input_as_handled()
@@ -2290,12 +2549,15 @@ func _input(event: InputEvent) -> void:
 			if event.pressed and not event.echo:
 				var change: int = PITCH_STEPS[pad - 21]
 				_set_pitch(0 if change == 0 else _manual_pitch() + change, change)
-		elif not event.echo:
+		elif event.pressed and not event.echo and not key_sources.has(code):
 			var start_step := practice.position_in_score
-			for note in prefs.pads_for(code):
-				if note in active_pads:
-					get_viewport().set_input_as_handled()
-					_assign("key%d:%d" % [code, note], _key_pad(note, event.shift_pressed) if event.pressed else -1, practice.position_in_score == start_step)
+			for note in _keyboard_notes(code, event.shift_pressed):
+				get_viewport().set_input_as_handled()
+				var source := "key%d:%d" % [code, note]
+				if not key_sources.has(code):
+					key_sources[code] = []
+				key_sources[code].append(source)
+				_assign(source, note, practice.position_in_score == start_step)
 	elif event is InputEventScreenTouch:
 		_pointer("touch%d" % event.index, event.position, true)
 	elif event is InputEventScreenDrag:
@@ -2384,5 +2646,4 @@ func _process(delta: float) -> void:
 		pad_scales[pad] = move_toward(pad_scales[pad], target, delta * (2.4 if pressed else 1.15))
 		active = active or pulses[pad] > 0 or not is_equal_approx(pad_scales[pad], target)
 	queue_redraw()
-	name_glow.set_shader_parameter("clock", Time.get_ticks_msec() * 0.001)
 	set_process(active)

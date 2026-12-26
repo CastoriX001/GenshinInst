@@ -12,6 +12,17 @@ const CURSOR := 228.0
 const SPACING := 36.0
 const CENTER := 41.0
 const HALF_LINE := 3.2
+const Styles := preload("res://src/ui/drawer_theme.gd")
+var transport := Panel.new()
+var slider := HSlider.new()
+var rate := Button.new()
+var slower := Button.new()
+var faster := Button.new()
+var range_button := Button.new()
+var full_score := Button.new()
+var point_a := Button.new()
+var point_b := Button.new()
+var repeat := Button.new()
 var lesson: Control
 var bank := 0
 var staff_lines: Array[PackedVector2Array] = []
@@ -27,22 +38,100 @@ var cache_steps: Array = []
 
 func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
-	size = Vector2(696, 90)
+	size = Vector2(632, 90)
+	transport.size = Vector2(230, 188)
+	transport.add_theme_stylebox_override("panel", Styles.box(Color("#12354bd9"), 18, Color("#f8e6b862")))
+	add_child(transport)
+	_control(Button.new(), "‹", 10, 53, 36, func(): lesson.seek(lesson.position_in_score - 1))
+	_control(Button.new(), "›", 184, 53, 36, func(): lesson.seek(lesson.position_in_score + 1))
+	_control(slower, "−", 10, 98, 46, func(): lesson.set_speed(lesson.speed - 0.05))
+	_control(rate, "1×", 62, 98, 106, func(): lesson.set_speed(1))
+	_control(faster, "+", 174, 98, 46, func(): lesson.set_speed(lesson.speed + 0.05))
+	_control(repeat, "整曲循环", 10, 142, 134, func(): lesson.toggle_loop())
+	repeat.toggle_mode = true
+	_control(range_button, "区间", 150, 142, 70, _toggle_range)
+	_control(point_a, "起点", 10, 98, 78, func(): lesson.set_boundary(true))
+	_control(point_b, "终点", 94, 98, 78, func(): lesson.set_boundary(false))
+	_control(full_score, "全曲", 178, 98, 42, func(): lesson.reset_range())
+	full_score.tooltip_text = "恢复全曲范围"
+	_show_range(false)
+	point_a.tooltip_text = "设为循环起点"
+	point_b.tooltip_text = "设为循环终点"
+	rate.tooltip_text = "恢复原速"
+	slider.theme = Theme.new()
+	Styles.slider_theme(slider.theme)
+	slider.position = Vector2(50, 53)
+	slider.size = Vector2(130, 36)
+	slider.drag_started.connect(func(): lesson.dragging = true)
+	slider.drag_ended.connect(func(_changed): lesson.dragging = false)
+	slider.focus_mode = FOCUS_NONE
+	slider.scrollable = false
+	slider.step = 1
+	slider.value_changed.connect(func(value): lesson.seek(int(value)))
+	transport.add_child(slider)
 	set_process(false)
 	hide()
 	for line in range(-2, 3):
 		var y := CENTER + line * HALF_LINE * 2
 		staff_lines.append(PackedVector2Array([
-			Vector2(147, y), Vector2(177, y), Vector2(640, y), Vector2(692, y)]))
+			Vector2(147, y), Vector2(177, y), Vector2(590, y), Vector2(632, y)]))
 		staff_shadows.append(PackedColorArray([
 			Color.TRANSPARENT, Color(SHADOW, 0.23), Color(SHADOW, 0.23), Color.TRANSPARENT]))
 		staff_papers.append(PackedColorArray([
 			Color(PAPER, 0), Color(PAPER, 0.65), Color(PAPER, 0.65), Color(PAPER, 0)]))
 
 
+func _toggle_range() -> void:
+	_show_range(not point_a.visible)
+
+func _show_range(editing: bool) -> void:
+	for button in [slower, rate, faster]:
+		button.visible = not editing
+	for button in [point_a, point_b, full_score]:
+		button.visible = editing
+	range_button.text = "完成" if editing else "区间"
+
+func fit_transport(top: float) -> void:
+	# Keep the bottom aligned with the score and leave room for Settings.
+	var factor := clampf((top - 76.0) / transport.size.y, 0.65, 1.0)
+	transport.scale = Vector2.ONE * factor
+	transport.position = Vector2(-114, 90 - transport.size.y * factor)
+
+func _control(button: Button, caption: String, x: int, y: int, width: int, action: Callable) -> void:
+	button.position = Vector2(x, y)
+	button.size = Vector2(width, 36)
+	button.text = caption
+	button.focus_mode = FOCUS_NONE
+	button.add_theme_font_size_override("font_size", 13 if button in [point_a, point_b, full_score] else 16)
+	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+		var down: bool = state in ["pressed", "hover_pressed"]
+		var fill := Styles.TEAL if down else Color("#ffffff24" if state == "hover" else "#ffffff0e")
+		if button == rate and not down:
+			fill = Styles.PAPER
+		var border := Color("#94e2ce") if down else Color("#f8e6b86b")
+		button.add_theme_stylebox_override(state, Styles.box(fill, 12, border))
+		var suffix: String = "" if state == "normal" else "_" + state
+		button.add_theme_color_override("font" + suffix + "_color", Styles.INK if button == rate and not down else Styles.PAPER)
+	button.pressed.connect(action)
+	transport.add_child(button)
+
 func refresh(index: int) -> void:
 	bank = index
 	visible = not lesson.steps.is_empty()
+	if visible:
+		rate.text = "%.2f×" % lesson.speed
+		point_a.text = tr("起点 %d") % (lesson.loop_a + 1)
+		point_b.text = tr("终点 %d") % (lesson.loop_b + 1)
+		var custom: bool = lesson.loop_a != 0 or lesson.loop_b != lesson.steps.size() - 1
+		repeat.text = "区间循环" if custom else "整曲循环"
+		repeat.tooltip_text = "%d – %d" % [lesson.loop_a + 1, lesson.loop_b + 1]
+		repeat.set_pressed_no_signal(lesson.looping)
+		slider.set_block_signals(true)
+		slider.max_value = lesson.steps.size() - 1
+		slider.value = lesson.position_in_score
+		slider.set_block_signals(false)
+	else:
+		_show_range(false)
 	set_process(visible and lesson.is_processing() and not lesson.paused)
 	queue_redraw()
 
@@ -95,9 +184,6 @@ func _draw() -> void:
 			continue
 		_draw_notes(x, pitches, Color(SHADOW, ink.a * 0.72), percussion, 1.4)
 		_draw_notes(x, pitches, ink, percussion, 0.0)
-	var progress := clampf(scroll / count, 0.0, 1.0)
-	draw_line(Vector2(18, 71), Vector2(118, 71), Color("#ffffff40"), 2)
-	draw_line(Vector2(18, 71), Vector2(18 + progress * 100, 71), GOLD, 2)
 
 func _ensure_step_cache() -> void:
 	var chromatic: bool = lesson._chromatic()

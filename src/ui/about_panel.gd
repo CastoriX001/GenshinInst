@@ -31,33 +31,7 @@ func _ready() -> void:
 	var stack := VBoxContainer.new()
 	card.add_child(stack)
 	stack.add_theme_constant_override("separation", 12)
-	var header := HBoxContainer.new()
-	stack.add_child(header)
-	var balance := Control.new()
-	balance.custom_minimum_size.x = 40
-	header.add_child(balance)
-	var wordmark := TextureRect.new()
-	wordmark.texture = preload("res://art/boot/about_title.svg")
-	wordmark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	wordmark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	wordmark.size_flags_horizontal = SIZE_EXPAND_FILL
-	wordmark.custom_minimum_size.y = 86
-	wordmark.texture_filter = TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	header.add_child(wordmark)
-	var close := TextureButton.new()
-	close.texture_normal = preload("res://art/close.svg")
-	close.ignore_texture_size = true
-	close.size_flags_vertical = SIZE_SHRINK_BEGIN
-	close.custom_minimum_size = Vector2(40, 40)
-	close.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
-	close.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	close.tooltip_text = "关闭（Esc）"
-	close.pressed.connect(dismiss)
-	header.add_child(close)
-	var divider := ColorRect.new()
-	divider.color = Color("#ffe4a84d")
-	divider.custom_minimum_size.y = 1
-	stack.add_child(divider)
+	stack.add_child(Styles.modal_header("", dismiss, preload("res://art/boot/about_title.svg")))
 	Styles.modal_scroll(scroll.get_v_scroll_bar())
 	stack.add_child(scroll)
 	scroll.custom_minimum_size = Vector2(596, 292)
@@ -102,18 +76,7 @@ func _populate() -> void:
 		if line.is_empty() or line.begins_with("# ") or line.begins_with("[前往《原神》官方网站]"):
 			continue
 		if line.begins_with("## "):
-			var section := HBoxContainer.new()
-			section.add_theme_constant_override("separation", 12)
-			section.custom_minimum_size.y = 34
-			body.add_child(section)
-			section.add_child(_text("✦", 14, GOLD))
-			section.add_child(_text(line.substr(3), 18, GOLD))
-			var rule := ColorRect.new()
-			rule.color = Color("#ffe4a845")
-			rule.custom_minimum_size.y = 1
-			rule.size_flags_horizontal = SIZE_EXPAND_FILL
-			rule.size_flags_vertical = SIZE_SHRINK_CENTER
-			section.add_child(rule)
+			body.add_child(Styles.modal_section(line.substr(3)))
 			continue
 		var translated := tr(line)
 		var link := links.search(translated)

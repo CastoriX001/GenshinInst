@@ -1,4 +1,4 @@
-# GenshinInst V2.1.2
+# GenshinInst V2.1.3
 
 ## 关于 GenshinInst
 

@@ -263,6 +263,8 @@ func _copy() -> void:
 			if taps >= 3:
 				body.text = _t("弹得好！你可以继续试奏，或前往下一步。", "Nicely played! Keep playing or go to the next step.")
 			action.visible = mobile
+			if taps < 3 and keyboard and player._piano_active() and player.prefs.direct_enabled:
+				body.text = _t("半音可直接按标注的键，也可按 Shift 加原键。可在「键盘映射」里改键。", "Use the assigned semitone keys or Shift + a note. Customize them in Bindings.")
 			action.text = _t("切换到触屏提示", "Show touch tips") if keyboard else _t("我接了实体键盘", "Using a physical keyboard")
 		2:
 			body.text = _t("轻点上方乐器名称，左右滑动轮盘，选一件乐器试听。", "Tap the name above, swipe the wheel and choose an instrument to preview.")
@@ -559,10 +561,9 @@ func route(event: InputEvent) -> void:
 			_position.call_deferred()
 		if step == 1 or demo_focus:
 			var played := false
-			for pad in player.prefs.pads_for(code):
-				if pad in player.active_pads:
-					_strike(player._key_pad(pad, event.shift_pressed))
-					played = true
+			for pad in player._keyboard_notes(code, event.shift_pressed):
+				_strike(pad)
+				played = true
 			if played:
 				return
 		if step == 3:

@@ -104,6 +104,127 @@ func _run() -> void:
 	assert(score.target_pitch() == 1)
 	score.restart()
 	assert(score.played_pitch == 1)
+	score.stop()
+	const Banks := preload("res://src/performance/instruments.gd")
+	score.pads = Banks.playable(0, true)
+	score.base_pitch = 0
+	var original := "A(^+1)A(^0)A(+2)[AS]~~"
+	score.editor.text = original
+	score._start(false)
+	assert(score.editor.text == original and score.steps == [[7],[26],[7],[8,9]])
+	assert(score.sections[3].hold == 2)
+	for note in [7,26,7,8,9]:
+		assert(score.target_pitch() == 0 and note in score.remaining)
+		score.strike(note)
+	assert(not score.guiding())
+	score.stop()
+	score.editor.text = "(-1)A(+1)J(^0)A"
+	score._start(true)
+	assert(score.steps == [[20],[0],[7]])
+	assert(score.sections.all(func(section): return section.get("transpose",0) == 0))
+	score.stop()
+	score.editor.text = "(+3)U"
+	score._start(false)
+	assert(score.target_pitch() == 12 and score.remaining == [1])
+	score.stop()
+	# Spanning both edges may require two different voice registers.
+	score.editor.text = "(+1)[ZU]~~(-1)[ZU](+2)U(-2)Z"
+	var raw := parser.parse(score.editor.text, false)
+	for base in [-24, -17, 0, 7, 23, 24]:
+		score.base_pitch = base
+		score._start(true)
+		assert(score.sections[0].hold == 2)
+		for i in raw.size():
+			var section: Dictionary = score.sections[i]
+			var shift: int = section.transpose
+			assert(shift % 12 == 0 and absi(base + shift) <= 24)
+			var source_shift := clampi(base + parser.sections[i].transpose, -24, 24)
+			var seen := {}
+			for j in raw[i].size():
+				var key: int = score.steps[i][j]
+				assert(not seen.has(key))
+				seen[key] = true
+				var correction: int = section.get("voice_offsets", {}).get(key, 0)
+				assert(correction % 12 == 0)
+				assert(Banks.target_midi(Banks.BANKS[0],key) + base + shift + correction == Banks.target_midi(Banks.BANKS[0],raw[i][j]) + source_shift)
+		score.stop()
+	score.base_pitch = 0
+	score.current_bank = Banks.saved_index("ukulele")
+	score.pads = Banks.playable(score.current_bank, true)
+	score.editor.text = "(+1)[QA](!)A"
+	score._start(false)
+	assert(score.target_pitch() == 1 and score.remaining == [0,7])
+	score.stop()
+	score._start(true)
+	assert(score.steps[0] == [0,26] and score.sections[0].transpose == 0)
+	assert(score.sections[0].voice_offsets[0] == 1)
+	score.stop()
+	print("Octave-only auto play, extreme tuning and chord voices PASS")
+	const Fingering := preload("res://src/score/chromatic_fingering.gd")
+	assert(Fingering._presses(7,1) == 2 and Fingering.next_button(7,1) == 0)
+	for start in range(-24,25):
+		var distance := {start: 0}
+		var frontier := [start]
+		while frontier.size():
+			var at: int = frontier.pop_front()
+			for step in [0, 1, -1, 12, -12]:
+				var dest := 0 if step == 0 else clampi(at + step, -24, 24)
+				if not distance.has(dest):
+					distance[dest] = distance[at] + 1
+					frontier.append(dest)
+		for target in range(-24,25):
+			assert(Fingering._presses(start, target) == distance[target])
+			var pitch := start
+			for tap in Fingering._presses(start, target):
+				var button := Fingering.next_button(pitch, target)
+				pitch = 0 if button == 0 else clampi(pitch + button, -24, 24)
+				assert(absi(pitch) <= 24)
+			assert(pitch == target)
+	print("Chromatic practice, timing, register edges and dedicated chords PASS")
+	score.audio_delay = 0
+	score.editor.text = "(=300)(/16)" + "A".repeat(80)
+	score._start(true)
+	played.clear()
+	score._process(0)
+	for frame in 60:
+		score._process(1.0 / 60)
+	assert(played.size() == 80)
+	print("Dense score catch-up PASS")
+	score.editor.text = "ASD"
+	score._start(true)
+	score._process(0)
+	var left: float = score.time_left
+	score.set_speed(2)
+	assert(is_equal_approx(score.time_left, left / 2))
+	score.seek(1)
+	score.set_boundary(true)
+	score.toggle_loop()
+	score.seek(2)
+	score._process(0)
+	score._process(score.time_left)
+	assert(score.position_in_score == 1)
+	score.toggle_pause()
+	score.seek(0)
+	assert(score.paused and not score.looping and score.pending_audio.is_empty())
+	score._start(false)
+	score.seek(1)
+	score.set_boundary(true)
+	score.set_boundary(false)
+	score.toggle_loop()
+	score.strike(8)
+	assert(score.remaining == [8] and score.position_in_score == 1)
+	score.library_dir = "user://test_scores_" + str(Time.get_ticks_usec())
+	var file := score.library_dir.path_join("test.score")
+	score.imported_text = score.editor.text
+	score.imported_times = [0, 100, 500]
+	assert(score._archive("保存", "test", file))
+	score.editor.text = ""
+	score.imported_times = []
+	assert(score._archive("读取", "test", file))
+	assert(score.editor.text == "ASD" and score.imported_times == [0, 100, 500])
+	assert(score._archive("删除", "test", file))
+	DirAccess.remove_absolute(score.library_dir)
+	print("Library, speed, seek and repeat PASS")
 	score.queue_free()
 	await process_frame
 	print("Score tags PASS")

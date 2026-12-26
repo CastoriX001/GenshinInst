@@ -14,6 +14,8 @@ const GOLD := Color("#e5c68a")
 const TITLE_SIZE := 30
 const DRAG_STEP := 235.0
 const DRAG_THRESHOLD := 12.0
+const PAN_STEP := 1.0
+const PAN_IDLE_MS := 180
 
 var stage := Control.new()
 var description_panel := Panel.new()
@@ -25,6 +27,8 @@ var target := 0
 var spin: Tween
 var description_motion: Tween
 var transition: Tween
+var pan_total := 0.0
+var pan_time := -1000
 var pointer := -2 # -2 is idle, -1 is mouse, nonnegative is a touch index.
 var origin := Vector2.ZERO
 var start_offset := 0.0
@@ -183,6 +187,8 @@ func _guide_selection() -> void:
 
 
 func present(index: int) -> void:
+	pan_total = 0.0
+	pan_time = -1000
 	guide_start = -1 if rings.is_empty() else index
 	if transition:
 		transition.kill()
@@ -386,21 +392,41 @@ func _draw_instrument(slot: int) -> void:
 	stage.draw_set_transform(Vector2.ZERO)
 
 
+# Consume horizontal movement in steps, retaining fractional travel between events.
+func scroll_input(event: InputEvent) -> bool:
+	if closing or pointer != -2:
+		return false
+	if event is InputEventPanGesture:
+		if absf(event.delta.x) <= absf(event.delta.y):
+			return false
+		var now := Time.get_ticks_msec()
+		if now - pan_time > PAN_IDLE_MS or pan_total * event.delta.x < 0:
+			pan_total = 0.0
+		pan_time = now
+		# A large single trackpad event should not skip across multiple icons.
+		pan_total += clampf(event.delta.x, -PAN_STEP, PAN_STEP)
+		if absf(pan_total) >= PAN_STEP:
+			var direction := int(signf(pan_total))
+			pan_total -= direction * PAN_STEP
+			step(direction)
+		return true
+	if event is InputEventMouseButton and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION:
+		match event.button_index:
+			MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_UP:
+				step(-1)
+				return true
+			MOUSE_BUTTON_WHEEL_RIGHT, MOUSE_BUTTON_WHEEL_DOWN:
+				step(1)
+				return true
+	return false
+
 func _gui_input(event: InputEvent) -> void:
 	if closing:
 		return
 	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
-	if event is InputEventMouseButton:
-		match event.button_index:
-			MOUSE_BUTTON_LEFT:
-				_pointer_button(-1, event.position, event.pressed)
-			MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_UP:
-				if event.pressed:
-					step(-1)
-			MOUSE_BUTTON_WHEEL_RIGHT, MOUSE_BUTTON_WHEEL_DOWN:
-				if event.pressed:
-					step(1)
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		_pointer_button(-1, event.position, event.pressed)
 	elif event is InputEventMouseMotion:
 		_pointer_drag(-1, event.position)
 	elif event is InputEventScreenTouch:

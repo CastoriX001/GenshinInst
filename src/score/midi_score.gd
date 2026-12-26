@@ -3,6 +3,7 @@ extends RefCounted
 # Standard MIDI files with a PPQN clock. Keep note onsets in ticks until all
 # tracks (including the conductor track) have supplied their tempo events.
 const Instruments = preload("res://src/performance/instruments.gd")
+const Fingering := preload("res://src/score/chromatic_fingering.gd")
 const KEYS = preload("res://src/app/preferences.gd").DEFAULT_KEYS
 const INVALID := "MIDI 文件损坏或不完整。"
 const TOO_LONG := "谱面过长，请分段练习。"
@@ -216,6 +217,25 @@ func arrange(bank: int, max_chars: int, chromatic := false) -> String:
 	for i in range(groups.size() - 1, -1, -1):
 		shifts[i] = winner - 24
 		winner = choices[i * 49 + winner]
+	# Keep the first pass's exact pitch and octave-fold decisions. The
+	# second pass chooses playable fingerings by the number of button taps.
+	var ranges: Array[Vector2i] = []
+	var low: int = pitches.keys().min()
+	var high: int = pitches.keys().max()
+	for i in groups.size():
+		var notes: Array = groups[i]
+		for j in notes.size():
+			var target: int = notes[j] - shifts[i]
+			var pitch: int = mapped[target]
+			if absi(pitch - target) >= 6:
+				folded += 1
+			if (pitch - target) % 12 != 0:
+				approximated += 1
+			notes[j] = pitch + shifts[i]
+		if chromatic:
+			ranges.append(Fingering.playable_range(notes, low, high))
+	if chromatic:
+		shifts = Fingering.plan(ranges, 0)
 	var previous := 0
 	var lines := PackedStringArray()
 	var length := 0
@@ -234,13 +254,7 @@ func arrange(bank: int, max_chars: int, chromatic := false) -> String:
 		previous = selected
 		var keys := PackedStringArray()
 		for note in notes:
-			var target: int = note - selected
-			var pitch: int = mapped[target]
-			if absi(pitch - target) >= 6:
-				folded += 1
-			if (pitch - target) % 12 != 0:
-				approximated += 1
-			var key: String = pitches[pitch]
+			var key: String = pitches[note - selected]
 			if key not in keys:
 				keys.append(key)
 		var token := keys[0] if keys.size() == 1 else "[" + "".join(keys) + "]"

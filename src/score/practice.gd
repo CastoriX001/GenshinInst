@@ -11,7 +11,7 @@ var example_bpm := int(Texts.content.get("example", {}).get("bpm", 90))
 const MAX_BYTES := 1048576
 const MAX_SCORE_CHARS := 50000
 const MAX_STEPS := 10000
-const MAX_AUTOMATIC_STEPS_PER_FRAME := 1
+const MAX_AUTOMATIC_STEPS_PER_FRAME := 64
 
 var keyboard_height := -1.0
 var ios_folder := ""
@@ -58,9 +58,36 @@ var timestamps: Array = []
 var imported_times: Array = []
 var imported_text := ""
 var current_bank := 0
+signal jumped
+var dragging := false
+var speed := 1.0
+var looping := false
+var loop_a := 0
+var loop_b := 0
+var midi_bytes := PackedByteArray()
+var library_dir := "user://scores"
+const LIBRARY_SIZE := Vector2(508, 372)
+var library_layer := ColorRect.new()
+var library_center := CenterContainer.new()
+var library_motion: Tween
+var library_closing := false
+var library := PanelContainer.new()
+var library_body := VBoxContainer.new()
+var library_empty := Label.new()
+var library_header: VBoxContainer
+var name_done: Button
+var archive_actions: Array[Button] = []
+var titles := ItemList.new()
+var entry := LineEdit.new()
+var confirm := VBoxContainer.new()
+var question := Label.new()
+var accept_action: Button
+var pending_action: Callable
+var strict_chords := false
 var base_pitch := 0
 var played_pitch := 0
 const TextScore = preload("res://src/score/text_score.gd")
+const Fingering := preload("res://src/score/chromatic_fingering.gd")
 const MidiScore = preload("res://src/score/midi_score.gd")
 var midi: MidiScore
 var midi_bank := -1
@@ -92,21 +119,9 @@ func _ready() -> void:
 	content.add_theme_constant_override("separation", 12)
 	card.add_child(content)
 	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 12)
-	content.add_child(header)
-	var emblem := TextureRect.new()
-	emblem.texture = preload("res://art/key0.svg")
-	emblem.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	emblem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	emblem.custom_minimum_size = Vector2(36, 36)
-	header.add_child(emblem)
-	var title := Label.new()
-	title.text = "乐谱演奏"
-	title.add_theme_font_size_override("font_size", 22)
-	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	title.add_theme_color_override("font_color", styles.PAPER)
-	title.size_flags_horizontal = SIZE_EXPAND_FILL
-	header.add_child(title)
+	header.add_theme_constant_override("separation", 10)
+	var heading := styles.modal_header("乐谱演奏", dismiss, null, header)
+	content.add_child(heading)
 	markers.text = "标记"
 	markers.flat = false
 	markers.focus_mode = FOCUS_NONE
@@ -118,40 +133,12 @@ func _ready() -> void:
 	markers.item_selected.connect(_insert_marker)
 	header.add_child(_button("示例", _action.bind(&"example")))
 	header.add_child(_button("导入乐谱", _action.bind(&"import")))
-	var close := TextureButton.new()
-	close.texture_normal = preload("res://art/close.svg")
-	close.ignore_texture_size = true
-	close.custom_minimum_size = Vector2(40, 40)
-	close.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
-	close.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	close.tooltip_text = "关闭（Esc）"
-	close.pressed.connect(dismiss)
-	header.add_child(close)
-	close.set_script(preload("res://src/ui/button_motion.gd"))
-	close.connect_motion()
-
-	# A short, symmetric motif leaves space around the header actions.
-	var ornament := Control.new()
-	ornament.custom_minimum_size.y = 6
-	ornament.mouse_filter = MOUSE_FILTER_IGNORE
-	ornament.draw.connect(func():
-		var center_point := ornament.size * 0.5
-		var gold := Color("#ffe4a8a6")
-		ornament.draw_colored_polygon(PackedVector2Array([
-			center_point + Vector2(-5, 0), center_point + Vector2(0, -3),
-			center_point + Vector2(5, 0), center_point + Vector2(0, 3)]), gold)
-		for direction in [-1, 1]:
-			ornament.draw_polyline_colors(PackedVector2Array([
-				center_point + Vector2(11 * direction, 0), center_point + Vector2(118 * direction, 0)]),
-				PackedColorArray([gold, Color(gold, 0)]), 1.0, true))
-	ornament.resized.connect(ornament.queue_redraw)
-	content.add_child(ornament)
 	var help := Label.new()
 	help.text = "字母或数字 1–7 依次弹，(AS)、[AS]、〖AS〗合奏。每个 ~ 延长一格。\n+1 升八度，-1 降八度。1-2 中间休止一格，1 -2 接低音 2。"
 	help.add_theme_constant_override("line_spacing", 3)
 	help.add_theme_color_override("font_color", Color("#d2e4e5"))
 	content.add_child(help)
-	compact_hide.assign([header, ornament, help, status_row])
+	compact_hide.assign([heading, help, status_row])
 
 	var field := styles.box(Color("#0e2b40aa"), 12, Color("#85a9b877"))
 	field.set_content_margin_all(15)
@@ -205,6 +192,8 @@ func _ready() -> void:
 	clear_score.add_theme_font_size_override("font_size", 16)
 	clear_score.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	status_row.add_child(clear_score)
+	status_row.add_child(_button("存档", _open_library))
+	_setup_library()
 	_update_clear_button()
 	footer.add_theme_constant_override("separation", 16)
 	content.add_child(footer)
@@ -350,7 +339,8 @@ func _finish_input() -> void:
 		tempo.apply()
 	editor.release_focus()
 	tempo.get_line_edit().release_focus()
-	DisplayServer.virtual_keyboard_hide()
+	if OS.has_feature("mobile"):
+		DisplayServer.virtual_keyboard_hide()
 	_layout_editor(0)
 
 
@@ -365,6 +355,9 @@ func _layout_editor(height: float) -> void:
 		return
 	height = clampf(height, 0, size.y * 0.90)
 	var compact := height >= 1
+	if library_layer.visible:
+		_layout_library(height)
+		return
 	var bpm := compact and tempo.get_line_edit().has_focus()
 	if is_equal_approx(keyboard_height, height) and size == last_view and bpm == editing_tempo:
 		return
@@ -537,6 +530,8 @@ func _load_file(path: String) -> void:
 			message.text = source.error
 			return
 		_apply_midi(source)
+		if midi == source:
+			midi_bytes = data
 		return
 	var score := ""
 	if data.size() >= 2 and data[0] == 0xFE and data[1] == 0xFF:
@@ -634,6 +629,9 @@ func _start(auto_play := false) -> void:
 		base_pitch = 0
 		for section in sections:
 			section["concert"] = true
+	var arranged := midi != null and editor.text == imported_text and base_pitch == 0
+	if (auto_play or not arranged) and _chromatic() and sections.any(func(s): return s.get("transpose", 0) != 0):
+		Fingering.adapt(current_bank, parsed, sections, base_pitch, auto_play)
 	# Keep the timing of missing notes, including imported Sky timestamps.
 	if tempo.get_line_edit().has_focus():
 		tempo.apply()
@@ -641,23 +639,62 @@ func _start(auto_play := false) -> void:
 	automatic = auto_play
 	timestamps = times
 	steps = parsed
+	looping = false
+	loop_a = 0
+	loop_b = steps.size() - 1
 	dismiss()
 	restart()
 
 
+func set_speed(value: float) -> void:
+	var previous := speed
+	speed = clampf(snappedf(value, 0.05), 0.25, 2.0)
+	time_left *= previous / speed
+	changed.emit()
+
+func set_boundary(first: bool) -> void:
+	var at := mini(position_in_score, steps.size() - 1)
+	if first:
+		loop_a = at
+		loop_b = maxi(loop_b, at)
+	else:
+		loop_b = at
+		loop_a = mini(loop_a, at)
+	changed.emit()
+
+func reset_range() -> void:
+	loop_a = 0
+	loop_b = maxi(0, steps.size() - 1)
+	changed.emit()
+
+func toggle_loop() -> void:
+	looping = not looping
+	if looping and (position_in_score < loop_a or position_in_score > loop_b):
+		seek(loop_a)
+	else:
+		changed.emit()
+
 func restart() -> void:
 	played_pitch = base_pitch
-	pending_audio.clear()
 	paused = false
+	seek(loop_a if looping else 0, not looping)
+
+func seek(index: int, lead_in := false) -> void:
+	if steps.is_empty():
+		return
+	position_in_score = clampi(index, 0, steps.size() - 1)
+	if position_in_score < loop_a or position_in_score > loop_b:
+		looping = false
+	pending_audio.clear()
 	started = false
-	position_in_score = 0
-	remaining = [] if automatic else steps[0].filter(func(pad): return pad in pads)
+	remaining = [] if automatic else steps[position_in_score].filter(func(pad): return pad in pads)
 	time_left = 0.0
-	if automatic and not timestamps.is_empty():
-		time_left = timestamps[0] / 1000.0
+	if automatic and lead_in and not timestamps.is_empty():
+		time_left = timestamps[0] / (1000.0 * speed)
 	elif not automatic and remaining.is_empty():
 		time_left = step_duration()
 	set_process(automatic or remaining.is_empty())
+	jumped.emit()
 	changed.emit()
 
 
@@ -670,6 +707,7 @@ func toggle_pause() -> void:
 
 
 func stop() -> void:
+	dragging = false
 	pending_audio.clear()
 	set_process(false)
 	automatic = false
@@ -689,6 +727,19 @@ func target_pitch() -> int:
 	return clampi(base_pitch + int(current_section().get("transpose", 0)), -24, 24)
 
 
+func reset_chord() -> void:
+	if guiding() and steps[position_in_score].size() > 1:
+		remaining = steps[position_in_score].filter(func(note): return note in pads)
+		changed.emit()
+
+func release_note(pad: int) -> void:
+	if not strict_chords or not guiding():
+		return
+	var chord: Array = steps[position_in_score]
+	if chord.size() > 1 and pad in chord and pad in pads and pad not in remaining:
+		remaining.append(pad)
+		changed.emit()
+
 func strike(pad: int) -> void:
 	if automatic or pad not in remaining or played_pitch != target_pitch():
 		return
@@ -700,7 +751,7 @@ func strike(pad: int) -> void:
 
 
 func _advance() -> void:
-	position_in_score += 1
+	position_in_score = loop_a if looping and position_in_score >= loop_b else position_in_score + 1
 	remaining = []
 	if position_in_score == steps.size():
 		set_process(false)
@@ -717,9 +768,9 @@ func current_section() -> Dictionary:
 
 func step_duration() -> float:
 	if automatic and position_in_score + 1 < timestamps.size():
-		return (timestamps[position_in_score + 1] - timestamps[position_in_score]) / 1000.0
+		return (timestamps[position_in_score + 1] - timestamps[position_in_score]) / (1000.0 * speed)
 	var section := current_section()
-	return (1 + int(section.get("hold", 0))) * 60.0 / (section.get("bpm", base_bpm) * section.get("grid", base_grid))
+	return (1 + int(section.get("hold", 0))) * 60.0 / (section.get("bpm", base_bpm) * section.get("grid", base_grid) * speed)
 
 
 func _process(delta: float) -> void:
@@ -734,7 +785,7 @@ func _process(delta: float) -> void:
 				if score_waiting:
 					_poll_score(true)
 		_fit_keyboard()
-	if visible or paused or steps.is_empty():
+	if visible or paused or dragging or steps.is_empty():
 		return
 	# The score clock freezes both the cursor and queued audio during pause.
 	for item in pending_audio:
@@ -744,6 +795,9 @@ func _process(delta: float) -> void:
 	var advanced := 0
 	while time_left <= 0.0 and position_in_score < steps.size():
 		if not automatic:
+			if advanced >= MAX_AUTOMATIC_STEPS_PER_FRAME:
+				return
+			advanced += 1
 			_advance()
 			changed.emit()
 			if not remaining.is_empty():
@@ -752,7 +806,7 @@ func _process(delta: float) -> void:
 		if started:
 			if advanced >= MAX_AUTOMATIC_STEPS_PER_FRAME:
 				break
-			if position_in_score == steps.size() - 1 and not pending_audio.is_empty():
+			if not looping and position_in_score == steps.size() - 1 and not pending_audio.is_empty():
 				break
 			_advance()
 			if position_in_score == steps.size():
@@ -773,7 +827,284 @@ func _process(delta: float) -> void:
 			pending_audio.append({"notes": notes, "section": section,
 				"duration": step_duration() * (hold + section.get("gate", 100) / 100.0) / (1 + hold), "wait": audio_delay + time_left})
 		time_left += step_duration()
+	if advanced > 0:
 		changed.emit()
 	while not pending_audio.is_empty() and pending_audio[0].wait <= 0:
 		var item: Dictionary = pending_audio.pop_front()
 		play_step.emit(item.notes, item.duration, item.section)
+
+func _setup_library() -> void:
+	var styles := preload("res://src/ui/drawer_theme.gd")
+	add_child(library_layer)
+	library_layer.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	library_layer.color = Color("#04172299")
+	library_layer.mouse_filter = MOUSE_FILTER_STOP
+	library_layer.hide()
+	library_layer.gui_input.connect(func(event):
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			library_layer.accept_event()
+			back())
+	library_layer.add_child(library_center)
+	library_center.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	library_center.mouse_filter = MOUSE_FILTER_IGNORE
+	library_center.add_child(library)
+	library.mouse_filter = MOUSE_FILTER_STOP
+	library.resized.connect(func(): library.pivot_offset = library.size / 2)
+	library.hide()
+	styles.modal_card(library)
+	var surface := library.get_theme_stylebox("panel") as StyleBoxFlat
+	surface.bg_color = Color("#102f40")
+	surface.shadow_color = Color("#02132080")
+	surface.shadow_size = 16
+	library.custom_minimum_size = LIBRARY_SIZE
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 12)
+	library.add_child(content)
+	library_header = styles.modal_header("乐谱存档", back)
+	content.add_child(library_header)
+	var field := HBoxContainer.new()
+	content.add_child(field)
+	entry.placeholder_text = "输入存档名称"
+	entry.max_length = 40
+	entry.size_flags_horizontal = SIZE_EXPAND_FILL
+	entry.custom_minimum_size.y = 46
+	entry.add_theme_color_override("font_uneditable_color", styles.PAPER)
+	for state in ["normal", "focus", "read_only"]:
+		var frame := styles.box(Color("#0e2b40aa"), 12, Color("#f2d397") if state == "focus" else Color("#85a9b877"))
+		frame.content_margin_left = 14
+		frame.content_margin_right = 14
+		entry.add_theme_stylebox_override(state, frame)
+	entry.text_submitted.connect(func(_text): _finish_name())
+	entry.text_changed.connect(func(_text):
+		titles.deselect_all()
+		_update_actions())
+	field.add_child(entry)
+	name_done = _button("确定", _finish_name, true)
+	name_done.hide()
+	field.add_child(name_done)
+	content.add_child(library_body)
+	library_body.size_flags_vertical = SIZE_EXPAND_FILL
+	library_body.add_theme_constant_override("separation", 12)
+	library_body.add_child(styles.modal_section("已存乐谱"))
+	titles.custom_minimum_size.y = 94
+	titles.size_flags_vertical = SIZE_EXPAND_FILL
+	var inset := styles.box(Color.TRANSPARENT, 0)
+	inset.content_margin_left = 8
+	inset.content_margin_right = 14
+	titles.add_theme_stylebox_override("panel", inset)
+	titles.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	for state in ["selected", "selected_focus", "hovered_selected", "hovered_selected_focus"]:
+		titles.add_theme_stylebox_override(state, styles.box(Color("#287872"), 9))
+	titles.add_theme_stylebox_override("hovered", styles.box(Color("#ffffff18"), 9))
+	titles.add_theme_constant_override("icon_margin", 10)
+	titles.add_theme_constant_override("v_separation", 10)
+	styles.modal_scroll(titles.get_v_scroll_bar())
+	library_body.add_child(titles)
+	entry.focus_next = entry.get_path_to(titles)
+	entry.focus_previous = entry.focus_next
+	titles.focus_next = titles.get_path_to(entry)
+	titles.focus_previous = titles.focus_next
+	library_empty.text = "暂无存档，输入名称后即可保存"
+	library_empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	library_empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	library_empty.add_theme_color_override("font_color", Color("#c1dbe0"))
+	library_empty.size_flags_vertical = SIZE_EXPAND_FILL
+	library_body.add_child(library_empty)
+	titles.item_selected.connect(func(i):
+		entry.text = titles.get_item_text(i)
+		_update_actions())
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 12)
+	library_body.add_child(actions)
+	for caption in ["删除", "读取", "保存"]:
+		var button := _button(caption, _request_action.bind(caption), caption == "保存")
+		if caption == "删除":
+			button.add_theme_color_override("font_color", Color("#ffb7a6"))
+		else:
+			button.size_flags_horizontal = SIZE_EXPAND_FILL
+		button.add_theme_stylebox_override("disabled", styles.box(Color("#ffffff12"), 10))
+		button.add_theme_color_override("font_disabled_color", Color("#bed0d377"))
+		archive_actions.append(button)
+		actions.add_child(button)
+	content.add_child(confirm)
+	confirm.hide()
+	confirm.size_flags_vertical = SIZE_EXPAND_FILL
+	confirm.add_child(styles.modal_section("确认操作"))
+	question.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	question.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	question.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	question.size_flags_vertical = SIZE_EXPAND_FILL
+	question.add_theme_color_override("font_color", styles.PAPER)
+	confirm.add_child(question)
+	var choices := HBoxContainer.new()
+	choices.alignment = BoxContainer.ALIGNMENT_CENTER
+	choices.add_theme_constant_override("separation", 16)
+	confirm.add_child(choices)
+	choices.add_child(_button("取消", back))
+	accept_action = _button("确定", _accept_archive, true)
+	choices.add_child(accept_action)
+
+func _accept_archive() -> void:
+	if pending_action.is_valid() and not library_closing:
+		pending_action.call()
+
+func _layout_library(height: float) -> void:
+	var compact := height >= 1 and not confirm.visible
+	library_header.visible = not compact
+	library_body.visible = not compact and not confirm.visible
+	name_done.visible = compact
+	library.custom_minimum_size.y = 0 if compact else LIBRARY_SIZE.y
+	var available := size.y - height
+	var factor := minf(1.0, minf(size.x / (LIBRARY_SIZE.x + 32), available / (94.0 if compact else LIBRARY_SIZE.y + 32)))
+	library_center.scale = Vector2.ONE * factor
+	library_center.offset_right = size.x / factor - size.x
+	library_center.offset_top = maxf(0, available - 94 * factor) if compact else 0.0
+	library_center.offset_bottom = library_center.offset_top + (available - library_center.offset_top) / factor - size.y
+
+func _finish_name() -> void:
+	entry.release_focus()
+	_finish_input()
+
+func _update_actions() -> void:
+	var title := entry.text.strip_edges()
+	var exists := FileAccess.file_exists(library_dir.path_join(title.sha256_text() + ".score"))
+	archive_actions[0].disabled = not exists
+	archive_actions[1].disabled = not exists
+	archive_actions[2].text = "覆盖保存" if exists else "保存"
+	archive_actions[2].disabled = title.is_empty() or editor.text.strip_edges().is_empty()
+
+func back() -> void:
+	if library_closing:
+		return
+	if not library.visible:
+		dismiss()
+	elif confirm.visible:
+		confirm.hide()
+		pending_action = Callable()
+		entry.editable = true
+		library_body.show()
+	elif name_done.visible:
+		_finish_name()
+	else:
+		_close_library()
+
+func _close_library() -> void:
+	if library_closing:
+		return
+	library_closing = true
+	pending_action = Callable()
+	entry.release_focus()
+	titles.release_focus()
+	if OS.has_feature("mobile"):
+		DisplayServer.virtual_keyboard_hide()
+	library.process_mode = Node.PROCESS_MODE_DISABLED
+	if library_motion:
+		library_motion.kill()
+	library_motion = create_tween().set_parallel().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	library_motion.tween_property(library_layer, "modulate:a", 0.0, 0.14)
+	library_motion.tween_property(library, "scale", Vector2.ONE * 0.97, 0.14)
+	library_motion.chain().tween_callback(func():
+		library_layer.hide()
+		library.hide()
+		confirm.hide()
+		entry.editable = true
+		card.process_mode = Node.PROCESS_MODE_INHERIT
+		library_closing = false)
+
+func _open_library() -> void:
+	if library_layer.visible or closing:
+		return
+	_finish_input()
+	markers.close()
+	card.process_mode = Node.PROCESS_MODE_DISABLED
+	library.process_mode = Node.PROCESS_MODE_INHERIT
+	titles.clear()
+	entry.clear()
+	if DirAccess.dir_exists_absolute(library_dir):
+		for file in DirAccess.get_files_at(library_dir):
+			if file.ends_with(".score"):
+				var data := ConfigFile.new()
+				if data.load(library_dir.path_join(file)) == OK:
+					var title := str(data.get_value("score", "title", ""))
+					if file == title.sha256_text() + ".score":
+						titles.add_item(title, preload("res://art/key0.svg"))
+	titles.sort_items_by_text()
+	titles.get_v_scroll_bar().value = 0
+	titles.fixed_icon_size = Vector2i(26, 26)
+	titles.visible = titles.item_count > 0
+	library_empty.visible = not titles.visible
+	_update_actions()
+	library_layer.modulate.a = 0
+	library_layer.show()
+	library.show()
+	_layout_library(0)
+	library_motion = create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	library_motion.tween_property(library_layer, "modulate:a", 1.0, 0.18)
+	library_motion.tween_property(library, "scale", Vector2.ONE, 0.18).from(Vector2.ONE * 0.96)
+
+func _request_action(action: String) -> void:
+	if library_closing or confirm.visible:
+		return
+	var title := entry.text.strip_edges()
+	var path := library_dir.path_join(title.sha256_text() + ".score")
+	var exists := FileAccess.file_exists(path)
+	if title.is_empty() or (not exists and action != "保存"):
+		entry.grab_focus()
+		return
+	var run := func():
+		_close_library()
+		if not _archive(action, title, path):
+			message.text = "存档操作失败，请检查文件和存储空间。"
+		elif action != "读取":
+			message.text = tr(action) + " ✓  " + title
+	if exists:
+		_finish_name()
+		entry.editable = false
+		library_body.hide()
+		question.text = {"保存": "覆盖同名存档？", "读取": "读取后将替换编辑中的乐谱，继续吗？", "删除": "删除此存档？此操作无法撤销。"}[action]
+		accept_action.text = "覆盖保存" if action == "保存" else action
+		pending_action = run
+		confirm.show()
+		create_tween().tween_property(confirm, "modulate:a", 1.0, 0.14).from(0.0)
+	else:
+		run.call()
+
+func _archive(action: String, title: String, path: String) -> bool:
+	if action == "删除":
+		return DirAccess.remove_absolute(path) == OK
+	var data := ConfigFile.new()
+	if action == "保存":
+		if editor.text.strip_edges().is_empty() or editor.text.to_utf8_buffer().size() > MAX_BYTES:
+			return false
+		if DirAccess.make_dir_recursive_absolute(library_dir) != OK:
+			return false
+		data.set_value("score", "title", title)
+		data.set_value("score", "text", editor.text)
+		data.set_value("score", "tempo", tempo.value)
+		data.set_value("score", "space", space_pause.button_pressed)
+		if editor.text == imported_text:
+			data.set_value("score", "times", imported_times)
+			if midi != null:
+				data.set_value("score", "midi", midi_bytes)
+		var temp := path + ".part"
+		return data.save(temp) == OK and DirAccess.rename_absolute(temp, path) == OK
+	if data.load(path) != OK:
+		return false
+	var raw: PackedByteArray = data.get_value("score", "midi", PackedByteArray())
+	if not raw.is_empty():
+		var source := MidiScore.new()
+		if not source.parse(raw, MAX_STEPS):
+			return false
+		_apply_midi(source)
+		if midi != source:
+			return false
+		midi_bytes = raw
+	else:
+		midi = null
+		imported_text = data.get_value("score", "text", "")
+		imported_times = data.get_value("score", "times", [])
+		editor.text = imported_text
+	tempo.value = data.get_value("score", "tempo", 90)
+	space_pause.button_pressed = data.get_value("score", "space", false)
+	_show_score_info()
+	return true

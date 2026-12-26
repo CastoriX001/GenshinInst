@@ -21,6 +21,182 @@ func _click_at(point: Vector2) -> void:
 		root.push_input(event, true)
 
 
+func _check_voice(player, pad: int, sample: int, semitones: int) -> void:
+	pad += player.Instruments.PAD_COUNT
+	var slot: int = 2 * pad + 1 - player.alternate[pad]
+	var voice: AudioStreamPlayer = player.voices[slot]
+	assert(voice.playing and voice.stream == player.samples[sample])
+	assert(is_equal_approx(voice.pitch_scale, pow(2.0, semitones / 12.0)))
+
+
+func _check_chromatic_playback(player) -> void:
+	const Banks = preload("res://src/performance/instruments.gd")
+	var lesson = player.practice
+	var original_text: String = lesson.editor.text
+	var original_delay: float = lesson.audio_delay
+	var original_base: int = lesson.base_pitch
+	var initial_pitch: int = player.transpose
+	player._set_pitch(0)
+	lesson.base_pitch = player.transpose
+	lesson.audio_delay = 0.0
+	lesson.editor.text = "A(^+1)A(^0)A"
+	lesson._start(true)
+	assert(lesson.steps == [[7], [26], [7]])
+	for i in 3:
+		lesson._process(0.0 if i == 0 else lesson.step_duration())
+		assert(lesson.position_in_score == i and player.pitch_flashes.is_empty())
+		_check_voice(player, lesson.steps[i][0], 7, 1 if i == 1 else 0)
+	lesson.stop()
+	player._stop_voices()
+
+	# Exercise both register crossings through the score clock and real voice slots.
+	lesson.editor.text = "(+1)[ZU]~~(-1)[ZU]"
+	lesson._start(true)
+	assert(lesson.steps == [[31, 14], [6, 25]] and lesson.sections[0].hold == 2)
+	lesson._process(0.0)
+	_check_voice(player, 31, 14, 1)
+	_check_voice(player, 14, 6, 1)
+	lesson._process(lesson.step_duration())
+	_check_voice(player, 6, 14, -1)
+	_check_voice(player, 25, 5, 1)
+	assert(player.pitch_flashes.is_empty())
+	lesson.stop()
+	player._stop_voices()
+	print("Chromatic key changes and wide chord playback PASS")
+
+	# Start one semitone up, pause before the delayed attack, then transpose
+	# manually and switch banks before the score returns to its starting octave.
+	player._set_pitch(1)
+	lesson.base_pitch = player.transpose
+	lesson.audio_delay = 0.1
+	lesson.editor.text = "(+3)U(^0)Z"
+	lesson._start(true)
+	lesson._process(0.0)
+	assert(player._manual_pitch() == 13 and player.pitch_flashes.keys() == [12])
+	player.practice_restart.pressed.emit()
+	lesson._process(2.0)
+	assert(lesson.paused and lesson.position_in_score == 0 and lesson.pending_audio.size() == 1)
+	assert(is_equal_approx(lesson.pending_audio[0].wait, 0.1))
+	player.practice_restart.pressed.emit()
+	lesson._process(0.1)
+	assert(lesson.pending_audio.is_empty() and not lesson.paused)
+	_check_voice(player, 1, 6, 4)
+	player.pitch_buttons[1].pressed.emit()
+	assert(player._manual_pitch() == 14 and player.live_pitch == 1)
+	player._select_bank(Banks.saved_index("jinghua"), true)
+	assert(lesson.automatic and lesson.position_in_score == 0 and player._manual_pitch() == 14)
+	lesson._process(lesson.time_left)
+	assert(player._manual_pitch() == 2 and player.pitch_flashes.keys() == [-12])
+	assert(lesson.pending_audio.size() == 1)
+	player._select_bank(0, true)
+	lesson._process(0.1)
+	_check_voice(player, 14, 15, 0)
+	lesson.stop()
+	assert(player.live_pitch == 0 and player._manual_pitch() == 1)
+	player._select_bank(0, true)
+	player._stop_voices()
+	player._set_pitch(initial_pitch)
+	lesson.base_pitch = original_base
+	lesson.audio_delay = original_delay
+	lesson.editor.text = original_text
+	print("Chromatic pause, manual tuning and live bank switch PASS")
+
+
+func _note_key(player, code: int, down: bool, shifted := false) -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = code
+	event.keycode = code
+	event.pressed = down
+	event.shift_pressed = shifted
+	player._input(event)
+
+
+func _check_bindings(player) -> void:
+	var prefs = player.prefs
+	var legacy: PackedInt32Array = prefs.keys.duplicate()
+	var original_mode: int = player.label_mode
+	var original_pitch: int = player.transpose
+	player._set_pitch(0)
+	for mode in [1, 2, 0]:
+		player.label_buttons[mode].pressed.emit()
+		assert(player.key_buttons[11].get_node("Note").text == ["G", "sol", "5"][mode])
+		assert(player.key_buttons[12].get_node("Note").text == ["A", "la", "6"][mode])
+		assert(player.sharp_buttons[8].get_node("Note").text == ["G♯", "sol♯", "5♯"][mode])
+		assert(player.key_buttons[11].text == prefs.key_label(legacy[11]))
+	player._set_pitch(original_pitch)
+	player.label_buttons[original_mode].pressed.emit()
+	print("Matching keycap, solfege and degree labels PASS")
+	player.direct_toggle.button_pressed = true
+	player.reset_sharps.pressed.emit()
+	for i in 15:
+		var code: int = prefs.sharp_keys[i]
+		_note_key(player, code, true)
+		assert(player.held[21+i] == 1)
+		_note_key(player, code, false)
+	for code in [KEY_A, KEY_5, KEY_G]:
+		_note_key(player, code, true)
+	assert(player.held[7] == 1 and player.held[27] == 1 and player.held[11] == 1)
+	_note_key(player, KEY_S, true, true)
+	_note_key(player, KEY_5, false)
+	assert(player.held[27] == 1)
+	_note_key(player, KEY_S, false)
+	assert(player.held[27] == 0)
+	player._play_step([7], 0.2, {})
+	assert(player.sustained_slots.has(7) and not player.fades.has(player.sustained_slots[7]))
+	player._release_inputs()
+	player.sharp_buttons[6].pressed.emit()
+	player._rebind(KEY_A)
+	assert(prefs.direct_code(6) == KEY_5)
+	player._rebind(KEY_3)
+	assert(player._keyboard_notes(KEY_3, false) == [27] and prefs.keys == legacy)
+	var lesson = player.practice
+	var old_text: String = lesson.editor.text
+	var old_strict: bool = player.strict_toggle.button_pressed
+	for strict in [false, true]:
+		player.strict_toggle.button_pressed = strict
+		lesson.editor.text = "[AS#G]"
+		lesson._start(false)
+		assert("3" in player.practice_status.text and player._binding_label(27) == "3")
+		_note_key(player, KEY_A, true)
+		_note_key(player, KEY_A, false)
+		_note_key(player, KEY_3, true)
+		_note_key(player, KEY_G, true)
+		assert(lesson.guiding() == strict)
+		if strict:
+			assert(lesson.remaining == [7])
+			_note_key(player, KEY_A, true)
+			assert(not lesson.guiding())
+		lesson.stop()
+		player._release_inputs()
+	player.strict_toggle.button_pressed = old_strict
+	lesson.editor.text = old_text
+	print("Loose and strict chord practice with custom binding PASS")
+	assert(prefs.bind_key(7, KEY_3))
+	assert(player._keyboard_notes(KEY_3, false) == [7] and prefs.direct_code(6) == 0)
+	# Round-trip a conflicting legacy key and a custom semitone without writing user://.
+	var restored = preload("res://src/app/preferences.gd").new()
+	restored.config.clear()
+	restored.keys = prefs.keys.duplicate()
+	restored.sharp_keys = prefs.sharp_keys.duplicate()
+	restored.direct_enabled = false
+	restored._store_bindings()
+	var snapshot: String = restored.config.encode_to_text()
+	restored.config.clear()
+	assert(restored.config.parse(snapshot) == OK)
+	restored.sharp_keys.fill(0)
+	restored.keys = legacy.duplicate()
+	restored.direct_enabled = true
+	restored._load_bindings()
+	assert(restored.keys == prefs.keys and restored.sharp_keys == prefs.sharp_keys and not restored.direct_enabled)
+	prefs.keys = legacy
+	player.direct_toggle.button_pressed = false
+	assert(player._keyboard_notes(KEY_3, false).is_empty() and player._keyboard_notes(KEY_S, true) == [27])
+	player.direct_toggle.button_pressed = true
+	player.reset_sharps.pressed.emit()
+	player._stop_voices()
+	print("Direct semitones, legacy conflicts, Shift and independent voices PASS")
+
+
 func _run() -> void:
 	var player = load("res://lyre.tscn").instantiate()
 	if player.prefs.config.has_section_key("player", "slide"):
@@ -63,7 +239,42 @@ func _run() -> void:
 	assert(not player.performance_lock.button_pressed)
 	await create_timer(0.32).timeout
 	assert(player.bank_preview.stream == null)
-	player._show_instrument_selector()
+	# A real click exercises the press animation on the title's custom material.
+	_click_at(player.instrument_name.get_global_rect().get_center())
+	await create_timer(0.26).timeout
+	assert(player.instrument_selector.visible)
+	assert(player.instrument_name.material == player.name_glow)
+	assert(player.instrument_name.scale.is_equal_approx(Vector2.ONE))
+	assert(player.instrument_name.press_tint == null)
+	print("Instrument name click and shader isolation PASS")
+	var rotation := InputEventMouseButton.new()
+	rotation.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	rotation.pressed = true
+	rotation.position = player.instrument_name.get_global_rect().get_center()
+	var carousel = player.instrument_selector
+	for tick in 3:
+		root.push_input(rotation, true)
+		assert(carousel.target == player.bank + tick + 1)
+	var pan := InputEventPanGesture.new()
+	pan.position = rotation.position
+	pan.delta = Vector2(-2, 0)
+	for tick in 3:
+		root.push_input(pan, true)
+		assert(carousel.target == player.bank + 2 - tick)
+	pan.delta = Vector2(0.375, 0)
+	for tick in 5:
+		root.push_input(pan, true)
+	assert(carousel.target == player.bank + 1)
+	root.push_input(pan, true)
+	assert(carousel.target == player.bank + 2)
+	pan.delta = Vector2(-0.5, 0)
+	for tick in 4:
+		root.push_input(pan, true)
+	assert(carousel.target == player.bank)
+	pan.delta = Vector2(0.1, 2)
+	root.push_input(pan, true)
+	assert(carousel.target == player.bank)
+	print("Continuous wheel and trackpad input at a fixed pointer PASS")
 	shortcut.keycode = KEY_SPACE
 	player._input(shortcut)
 	assert(player.instrument_selector.closing and not player.pedal_held)
@@ -72,6 +283,21 @@ func _run() -> void:
 	var previous: int = player.bank
 	var first: int = Banks.PREVIEWS[Banks.BANKS[previous].id][0]
 	assert(player.bank_preview.stream == player.samples[player.active_pads[first]])
+	var original_switches: PackedInt32Array = player.prefs.bank_keys.duplicate()
+	player.prefs.bank_keys = PackedInt32Array([KEY_LEFT,KEY_RIGHT])
+	player.bank_buttons[1].pressed.emit()
+	player._rebind(player.prefs.keys[0])
+	assert(player.waiting_key == player.BANK_BINDING+1)
+	player._rebind(KEY_F8)
+	assert(player.prefs.bank_code(1) == KEY_F8)
+	_note_key(player, KEY_F8, true)
+	while player.loading_index >= 0:
+		await process_frame
+	assert(player.bank == (previous+1)%Banks.BANKS.size())
+	assert(player.name_glow.get_shader_parameter("accent") == Banks.BANKS[player.bank].color)
+	player._select_bank(previous,true)
+	player.prefs.bank_keys = original_switches
+	print("Instrument shortcuts PASS")
 	var next_button := player.toolbar.get_children().filter(func(child): return child is TextureButton and child.texture_normal.resource_path.ends_with("/Add.svg"))[0] as TextureButton
 	next_button.pressed.emit()
 	while player.loading_index >= 0:
@@ -121,6 +347,19 @@ func _run() -> void:
 	var general: ScrollContainer = player.general_scroll
 	assert(general.is_ancestor_of(player.piano_button) and general.is_ancestor_of(player.slide_button))
 	var volume_slider: HSlider = general.find_children("*", "HSlider", true, false)[1]
+	player.panel_open = true
+	var first_note: int = player.active_pads[0]
+	var physical: int = player.prefs.keys[first_note]
+	_note_key(player, physical, true)
+	player.language_picker.open()
+	assert(has_group("choice_overlay"))
+	_note_key(player, physical, false)
+	player.language_picker.close()
+	assert(player.owners.is_empty())
+	player.panel_open = false
+	general.ensure_control_visible(volume_slider)
+	await process_frame
+	var before_scroll := general.scroll_vertical
 	var saved_volume := volume_slider.value
 	var wheel := InputEventMouseButton.new()
 	wheel.position = volume_slider.get_global_rect().get_center()
@@ -128,7 +367,7 @@ func _run() -> void:
 	wheel.pressed = true
 	root.push_input(wheel, true)
 	await process_frame
-	assert(general.scroll_vertical > 0 and volume_slider.value == saved_volume)
+	assert(general.scroll_vertical > before_scroll and volume_slider.value == saved_volume)
 	general.scroll_vertical = 0
 	print("General scroll, volume protection and slide default PASS")
 	player.pages.current_tab = player.pages.get_tab_count() - 2
@@ -249,6 +488,8 @@ func _run() -> void:
 			assert(is_equal_approx(center.y, player.centers[row*7].y))
 			assert(center.x - prev_x >= player.radius * 2 and player._pad_at(center) == pad)
 			prev_x = center.x
+	_check_bindings(player)
+	_check_chromatic_playback(player)
 	var shifted := InputEventKey.new()
 	shifted.keycode = KEY_A
 	shifted.shift_pressed = true
@@ -275,6 +516,7 @@ func _run() -> void:
 	player._layout()
 	player.piano_button.button_pressed = false
 	assert(player.owners.is_empty() and player.active_pads.size() == 21)
+	assert(player._keyboard_notes(KEY_5, false).is_empty())
 	player._stop_voices()
 	print("12 pads per row, Shift and multi-touch PASS")
 	player.fx_page.scenes.item_selected.emit(player.rack.SCENES.keys().find("星海微光"))
@@ -323,7 +565,7 @@ func _run() -> void:
 	assert(player.sustained_slots.size() == 2 and player.voices[player.sustained_slots[7]].playing)
 	player._release_inputs()
 	player._play_step([7,8,9], 0.4, {})
-	assert(player.voices[18].playing or player.voices[19].playing)
+	_check_voice(player, 9, player._selection(9, player.transpose).x, player._selection(9, player.transpose).y)
 	player._assign("held", 9)
 	player._select_bank(0, true)
 	assert(not player.releases.is_empty())
@@ -370,6 +612,18 @@ func _run() -> void:
 	player._select_bank(4, true)
 	assert(lesson.automatic and lesson.position_in_score == 1 and not lesson.paused)
 	assert(player.rack.state == state and player.score_track.bank == 4)
+	var controls = player.score_track
+	assert(controls.rate.visible and not controls.point_a.visible and controls.repeat.text == "整曲循环")
+	controls.range_button.pressed.emit()
+	assert(not controls.rate.visible and controls.point_a.visible and controls.point_b.visible)
+	controls.point_a.pressed.emit()
+	assert(lesson.loop_a == 1 and controls.repeat.text == "区间循环")
+	controls.full_score.pressed.emit()
+	controls.range_button.pressed.emit()
+	assert(controls.rate.visible and controls.repeat.text == "整曲循环" and lesson.position_in_score == 1)
+	print("Compact loop controls and full score reset PASS")
+	assert(controls.transport.get_global_rect().end.x < controls.global_position.x + 145 * player.toolbar.scale.x)
+	assert(controls.slider.get_global_rect().end.x <= controls.transport.get_global_rect().end.x)
 	player.score_track._ensure_step_cache()
 	assert(player.score_track.missing_pitches[1].size() == 1)
 	assert(player.score_track.step_pitches[1].size() == 1)
@@ -403,6 +657,55 @@ func _run() -> void:
 	panel.editor.undo()
 	await process_frame
 	assert(not panel.clear_score.disabled and panel.editor.text == panel.imported_text and panel.imported_times.size() == 5 and panel.tempo.value == bpm)
+	panel.library_dir = "user://ui_scores_" + str(Time.get_ticks_usec())
+	await create_timer(0.22).timeout
+	var original_caret: int = panel.editor.get_caret_column()
+	var parent_rect: Rect2 = panel.card.get_global_rect()
+	panel._open_library()
+	await create_timer(0.21).timeout
+	assert(panel.card.process_mode == Node.PROCESS_MODE_DISABLED)
+	assert(panel.library.scale.is_equal_approx(Vector2.ONE))
+	assert(panel.library.visible and panel.card.visible and panel.library_empty.visible)
+	panel._layout_editor(player.size.y * 0.55)
+	await process_frame
+	await process_frame
+	assert(panel.name_done.visible and panel.entry.get_global_rect().end.y < player.size.y * 0.45 + 2)
+	assert(panel.editor.get_caret_column() == original_caret)
+	assert(panel.card.get_global_rect().is_equal_approx(parent_rect))
+	panel._finish_name()
+	panel.entry.text = "Test"
+	panel._request_action("保存")
+	await create_timer(0.2).timeout
+	assert(panel.card.visible and not panel.library.visible)
+	panel._open_library()
+	assert(panel.titles.item_count == 1)
+	panel.titles.item_selected.emit(0)
+	assert(panel.archive_actions[2].text == "覆盖保存")
+	await create_timer(0.22).timeout
+	var archive_button: Button = panel.archive_actions[0]
+	archive_button.button_down.emit()
+	await create_timer(0.08).timeout
+	assert(archive_button.scale.x < 1)
+	archive_button.button_up.emit()
+	await create_timer(0.15).timeout
+	assert(archive_button.scale.is_equal_approx(Vector2.ONE))
+	panel._request_action("删除")
+	assert(panel.confirm.visible)
+	panel.library.find_child("ModalClose", true, false).pressed.emit()
+	assert(panel.library_body.visible and not panel.confirm.visible)
+	shortcut.keycode = KEY_ESCAPE
+	shortcut.pressed = true
+	player._input(shortcut)
+	await create_timer(0.2).timeout
+	assert(panel.card.visible and not panel.library.visible and panel.visible)
+	panel._open_library()
+	panel.titles.item_selected.emit(0)
+	panel._request_action("删除")
+	panel.accept_action.pressed.emit()
+	assert(DirAccess.remove_absolute(panel.library_dir) == OK)
+	await create_timer(0.2).timeout
+	assert(panel.card.visible and not panel.library.visible)
+	print("Library keyboard, confirmation and cancel PASS")
 	panel._layout_editor(player.size.y * 0.55)
 	await process_frame
 	await process_frame
@@ -437,8 +740,9 @@ func _run() -> void:
 	assert(player.practice.score_row.visible and not player.practice.score_done.visible)
 	assert(panel.card.custom_minimum_size == Vector2(676,442) and panel.editor.get_theme_font_size("font_size") == 18)
 	print("Expanded score and BPM keyboard layouts PASS")
-	player.practice.dismiss()
+	panel.card.find_child("ModalClose", true, false).pressed.emit()
 	await create_timer(0.25).timeout
+	assert(not panel.visible)
 	for locale in ["en", "zh_CN"]:
 		TranslationServer.set_locale(locale)
 		player.about.present()
@@ -447,8 +751,9 @@ func _run() -> void:
 		assert(player.about.body.size.x <= player.about.scroll.size.x)
 		for row in player.about.body.get_children():
 			assert(row.size.x <= player.about.scroll.size.x)
-		player.about.dismiss()
+		player.about.card.find_child("ModalClose", true, false).pressed.emit()
 		await create_timer(0.2).timeout
+		assert(not player.about.visible)
 	player._animate_confirmation(true)
 	await create_timer(0.24).timeout
 	assert(player.confirmation.visible and player.exit_card.scale == Vector2.ONE)
@@ -456,7 +761,12 @@ func _run() -> void:
 	player._input(shortcut)
 	await create_timer(0.2).timeout
 	assert(not player.confirmation.visible)
-	print("Keyboard, About, exit animation PASS")
+	player._animate_confirmation(true)
+	await create_timer(0.24).timeout
+	player.exit_card.find_child("ModalClose", true, false).pressed.emit()
+	await create_timer(0.2).timeout
+	assert(not player.confirmation.visible)
+	print("Keyboard, shared modal close, About, exit animation PASS")
 	print("Switch, missing notes, bindings and safe edges PASS")
 	player._stop_voices()
 	player.queue_free()

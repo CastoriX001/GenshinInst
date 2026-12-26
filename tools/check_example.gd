@@ -37,6 +37,46 @@ func run():
 	assert(n==285 and diff<1.0)
 	print("Timed TXT PASS ",n," steps, max error ms ",diff)
 	p.stop()
+	p.present(instruments.playable(9,true),9)
+	p._load_file(base+".mid")
+	var chromatic=p.editor.text
+	p._start(false)
+	assert(p.steps.size()==285 and p.timestamps==times and p.editor.text==chromatic)
+	var previous:=0
+	var changes:=0
+	var presses:=0
+	var expected_pitches:=[]
+	for i in p.steps.size():
+		var shift:=int(p.sections[i].get("transpose",0))
+		changes+=int(shift!=previous)
+		presses+=p.Fingering._presses(previous,shift)
+		previous=shift
+		var pitches: Array=[]
+		for pad in p.steps[i]:
+			pitches.append(instruments.target_midi(instruments.BANKS[9],pad)+shift)
+		expected_pitches.append(pitches)
+		for note in p.midi._groups[ticks[i]]:
+			assert(pitches.any(func(pitch): return (pitch-note)%12==0))
+	assert(changes<=28 and presses<=48 and p.midi.folded<=20 and p.midi.approximated==0)
+	print("12-key MIDI PASS, changes ",changes,", taps ",presses)
+	p.stop()
+	p.present(instruments.playable(9,true),9)
+	p._start(true)
+	assert(p.timestamps==times and p.editor.text==chromatic and p.steps.size()==285)
+	var moves:=0
+	previous=0
+	for i in p.steps.size():
+		var section:Dictionary=p.sections[i]
+		var shift:=int(section.get("transpose",0))
+		assert(shift%12==0)
+		moves+=int(shift!=previous)
+		previous=shift
+		var actual: Array=[]
+		for pad in p.steps[i]:
+			actual.append(instruments.target_midi(instruments.BANKS[9],pad)+shift+section.get("voice_offsets",{}).get(pad,0))
+		assert(actual==expected_pitches[i])
+	print("Octave-only MIDI PASS, changes ",moves)
+	p.stop()
 	p.queue_free()
 	await process_frame
 	quit()
