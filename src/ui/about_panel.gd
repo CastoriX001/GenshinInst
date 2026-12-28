@@ -8,8 +8,7 @@ var motion: Tween
 var closing := false
 
 const Styles = preload("res://src/ui/drawer_theme.gd")
-const INK := Color("#f1f6f3")
-const GOLD := Color("#ffe4a8")
+const INK := Styles.PAPER
 const COPY := "res://ABOUT-V2.0.2-游戏内原文.md"
 var body := VBoxContainer.new()
 var language := ""
@@ -32,7 +31,7 @@ func _ready() -> void:
 	card.add_child(stack)
 	stack.add_theme_constant_override("separation", 12)
 	stack.add_child(Styles.modal_header("", dismiss, preload("res://art/boot/about_title.svg")))
-	Styles.modal_scroll(scroll.get_v_scroll_bar())
+	Styles.modal_scroll(scroll.get_v_scroll_bar(), true)
 	stack.add_child(scroll)
 	scroll.custom_minimum_size = Vector2(596, 292)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -54,8 +53,8 @@ func _ready() -> void:
 	emblem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	emblem.custom_minimum_size.x = 30
 	footer.add_child(emblem)
-	footer.add_child(_text("GenshinInst", 16, Styles.PAPER))
-	var version := _text("v" + str(ProjectSettings.get_setting("application/config/version")), 14, GOLD)
+	footer.add_child(_text("GenshinInst", 16, INK))
+	var version := _text("v" + str(ProjectSettings.get_setting("application/config/version")), 14, Styles.MODAL_ACCENT)
 	version.size_flags_horizontal = SIZE_EXPAND_FILL
 	footer.add_child(version)
 	footer.add_child(link)
@@ -127,7 +126,7 @@ func _author_line(line: String, match_link: RegExMatch) -> void:
 	body.add_child(paragraph)
 	paragraph.add_text(line.left(match_link.get_start()))
 	paragraph.push_meta(match_link.get_string(2))
-	paragraph.push_color(Color("#a3eade"))
+	paragraph.push_color(Styles.MODAL_ACCENT)
 	paragraph.add_text(match_link.get_string(1))
 	paragraph.pop()
 	paragraph.pop()
@@ -157,11 +156,11 @@ func _link_button(row: HBoxContainer, caption: String, url: String, compact := f
 		link.icon = ImageTexture.create_from_image(icon)
 		link.add_theme_constant_override("icon_max_width", 18)
 	for state in ["normal", "hover", "pressed", "focus"]:
-		var tint := Color("#a3eade") if state == "normal" else Color("#e0f5ff")
+		var tint := Styles.PAPER if state == "normal" else Styles.TEAL
 		var suffix: String = "" if state == "normal" else "_" + state
 		link.add_theme_color_override("font" + suffix + "_color", tint)
 		link.add_theme_color_override("icon_" + state + "_color", tint)
-		var style := Styles.box(Color("#24586566") if state == "normal" else Color("#327c83aa"), 9, Color("#a3eade55"))
+		var style := Styles.box(Styles.FIELD if state == "normal" else Styles.PAPER, 9, Styles.FIELD_EDGE)
 		style.content_margin_left = 6 if compact else 10
 		style.content_margin_right = 6 if compact else 10
 		link.add_theme_stylebox_override(state, style)
@@ -203,8 +202,8 @@ func present() -> void:
 	modulate.a = 0.0
 	show()
 	motion = create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	motion.tween_property(self, "modulate:a", 1.0, 0.2)
-	motion.tween_property(card, "scale", Vector2.ONE, 0.2).from(Vector2.ONE * 0.95)
+	motion.tween_property(self, "modulate:a", 1.0, Styles.OPEN_TIME)
+	motion.tween_property(card, "scale", Vector2.ONE, Styles.OPEN_TIME).from(Vector2.ONE * 0.95)
 
 func dismiss() -> void:
 	if closing or not visible:
@@ -213,6 +212,6 @@ func dismiss() -> void:
 	if motion:
 		motion.kill()
 	motion = create_tween().set_parallel().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	motion.tween_property(self, "modulate:a", 0.0, 0.16)
-	motion.tween_property(card, "scale", Vector2.ONE * 0.96, 0.16)
+	motion.tween_property(self, "modulate:a", 0.0, Styles.CLOSE_TIME)
+	motion.tween_property(card, "scale", Vector2.ONE * 0.96, Styles.CLOSE_TIME)
 	motion.chain().tween_callback(hide)

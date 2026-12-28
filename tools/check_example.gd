@@ -21,8 +21,28 @@ func run():
 			assert(pitches.any(func(pitch): return (pitch-note)%12==0))
 	print("MIDI sample PASS, octave folds ", p.midi.folded)
 	var times=p.imported_times.duplicate()
+	p.library_dir = "user://midi_test_" + str(Time.get_ticks_usec())
+	var archive = p.library_dir.path_join("midi.score")
+	var original = p.editor.text
+	assert(p._archive("保存", "MIDI", archive))
+	p.editor.text = ""
+	assert(p._archive("读取", "MIDI", archive))
+	assert(p.midi != null and p.editor.text == original and p.imported_times == times)
+	var original_bytes: PackedByteArray = p.midi_bytes
+	p._action(&"example")
+	assert(p.midi == null and p.midi_bytes.is_empty() and p.undo_replace.visible)
+	p.undo_replace.pressed.emit()
+	assert(p.midi != null and p.midi_bytes == original_bytes and p.imported_times == times)
+	assert(p.progress.path == archive and p.progress.matches(p))
+	print("Undo example restores original MIDI and archive PASS")
+	assert(p._archive("删除", "MIDI", archive))
+	assert(DirAccess.remove_absolute(p.library_dir) == OK)
+	print("MIDI archive round trip PASS")
 	var expected=load("res://src/score/text_score.gd").new().parse(FileAccess.get_file_as_string(base+".txt"),false)
 	p._load_file(base+"-timed.txt")
+	assert(p.confirm.visible and p.editor.text == original)
+	p.accept_action.pressed.emit()
+	await create_timer(0.2).timeout
 	p._start(true)
 	var elapsed=0.0
 	var n=0
@@ -39,6 +59,9 @@ func run():
 	p.stop()
 	p.present(instruments.playable(9,true),9)
 	p._load_file(base+".mid")
+	assert(p.confirm.visible and p.midi == null)
+	p.accept_action.pressed.emit()
+	await create_timer(0.2).timeout
 	var chromatic=p.editor.text
 	p._start(false)
 	assert(p.steps.size()==285 and p.timestamps==times and p.editor.text==chromatic)

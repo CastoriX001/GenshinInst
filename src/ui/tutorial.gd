@@ -1,8 +1,6 @@
 extends Control
 
 const Styles = preload("res://src/ui/drawer_theme.gd")
-const GOLD := Color("#ffe4a8")
-const MINT := Color("#a3eade")
 const TITLES := [
 	["欢迎来到 GenshinInst", "Welcome to GenshinInst"],
 	["拨动琴弦", "Play your first notes"],
@@ -35,7 +33,6 @@ var card_motion: Tween
 var layout_motion: Tween
 var spotlight := ShaderMaterial.new()
 var panel := PanelContainer.new()
-var floating_style := StyleBoxEmpty.new()
 var fingers := {}
 var replay := false
 var linked_intro := false
@@ -90,16 +87,12 @@ func _t(zh: String, en: String) -> String:
 
 func _build_card() -> void:
 	add_child(panel)
-	panel.add_theme_stylebox_override("panel", floating_style)
-	floating_style.set_content_margin_all(10)
-	for label in [heading, body, counter]:
-		label.add_theme_color_override("font_shadow_color",Color("#021522ce"))
-		label.add_theme_constant_override("shadow_offset_y",2)
-		label.add_theme_constant_override("shadow_outline_size",3)
+	Styles.modal_card(panel, false, true)
 	panel.mouse_filter = MOUSE_FILTER_STOP
 	stack.add_theme_constant_override("separation", 12)
 	panel.add_child(stack)
 	brand.texture = preload("res://art/boot/about_title.svg")
+	brand.self_modulate = Styles.PAPER
 	brand.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	brand.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	brand.texture_filter = TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
@@ -109,10 +102,10 @@ func _build_card() -> void:
 	stack.add_child(titles)
 	heading.size_flags_horizontal = SIZE_EXPAND_FILL
 	heading.add_theme_font_size_override("font_size", 23)
-	heading.add_theme_color_override("font_color", GOLD)
+	heading.add_theme_color_override("font_color", Styles.MODAL_ACCENT)
 	titles.add_child(heading)
 	counter.add_theme_font_size_override("font_size", 15)
-	counter.add_theme_color_override("font_color", MINT)
+	counter.add_theme_color_override("font_color", Styles.MODAL_MUTED)
 	titles.add_child(counter)
 	progress.add_theme_constant_override("separation", 5)
 	stack.add_child(progress)
@@ -123,17 +116,17 @@ func _build_card() -> void:
 		segment.size_flags_vertical = SIZE_SHRINK_END
 		progress.add_child(segment)
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	body.add_theme_color_override("font_color", Color("#edf6f4"))
+	body.add_theme_color_override("font_color", Styles.PAPER)
 	body.add_theme_font_size_override("font_size", 17)
 	body.add_theme_constant_override("line_spacing", 4)
 	stack.add_child(body)
 	_button(stack, action, _try_action)
-	action.add_theme_color_override("font_color", MINT)
+	action.add_theme_color_override("font_color", Styles.MODAL_ACCENT)
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 10)
 	stack.add_child(buttons)
 	_button(buttons, skip, _finish.bind(false))
-	skip.add_theme_color_override("font_color", Color("#c3d4d8"))
+	skip.add_theme_color_override("font_color", Styles.MODAL_MUTED)
 	var gap := Control.new()
 	gap.size_flags_horizontal = SIZE_EXPAND_FILL
 	buttons.add_child(gap)
@@ -177,12 +170,8 @@ func _page(index: int) -> void:
 	heading.text = ("" if brand.visible else "✦  ") + TITLES[step][int(english)]
 	for i in 6:
 		var segment := progress.get_child(i)
-		var style := Styles.tab_style(i == step - 1)
-		if i < step - 1:
-			style = Styles.box(Color("#ffe4a899"), 1)
-			segment.custom_minimum_size.y = 3
-		else:
-			segment.custom_minimum_size.y = 7
+		var style := Styles.box(Styles.GOLD if i < step else Styles.MODAL_RULE, 3)
+		segment.custom_minimum_size.y = 7 if i == step - 1 else 3
 		segment.add_theme_stylebox_override("panel", style)
 	skip.visible = step != 7
 	skip.text = _t("直接演奏", "Play now") if step == 0 else _t("跳过", "Skip")

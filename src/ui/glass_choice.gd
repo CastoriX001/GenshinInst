@@ -22,7 +22,7 @@ func _ready() -> void:
 		var source: String = "normal" if state == "hover" and OS.has_feature("mobile") else state
 		var style := get_theme_stylebox(source, "OptionButton").duplicate()
 		if not action_caption.is_empty():
-			style = Styles.box(Color("#f4eedf") if state == "normal" else Color("#e0f0e9"), 12, Color("#ded2bb"))
+			style = Styles.box(Styles.CONTROL if state == "normal" else Styles.CONTROL_HOVER, 12, Styles.CONTROL_EDGE)
 			style.content_margin_left = 12
 			add_theme_color_override("font_color" if state == "normal" else "font_" + state + "_color", Styles.INK)
 		style.content_margin_right = 34
@@ -132,10 +132,7 @@ func open() -> void:
 	panel.position = Vector2(clampf(start.x, 8, view.x - width - 8), y) * scale_factor
 	panel.size = Vector2(width, height)
 	panel.scale = Vector2.ONE * scale_factor
-	var glass := ShaderMaterial.new()
-	glass.shader = preload("res://shaders/dropdown_glass.gdshader")
-	glass.set_shader_parameter("extent", panel.size)
-	panel.material = glass
+	Styles.glass_panel(panel)
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.follow_focus = not OS.has_feature("mobile")
@@ -143,7 +140,7 @@ func open() -> void:
 	panel.add_child(scroll)
 	scroll.position = Vector2(6, 6)
 	scroll.size = panel.size - Vector2(12, 12)
-	Styles.modal_scroll(scroll.get_v_scroll_bar())
+	Styles.modal_scroll(scroll.get_v_scroll_bar(), true)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = SIZE_EXPAND_FILL
 	list.add_theme_constant_override("separation", 0)
@@ -158,8 +155,8 @@ func open() -> void:
 		row.disabled = inactive.get(i, false)
 		row.clip_text = true
 		if i != selected:
-			row.add_theme_color_override("font_shadow_color", Color("#143244ab"))
-			row.add_theme_constant_override("shadow_outline_size", 2)
+			row.add_theme_color_override("font_outline_color", Color("#1432447a"))
+			row.add_theme_constant_override("outline_size", 2)
 		row.custom_minimum_size.y = 42
 		row.add_theme_font_override("font", preload("res://zh-cn.ttf"))
 		row.add_theme_font_size_override("font_size", 16)

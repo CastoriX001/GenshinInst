@@ -199,6 +199,11 @@ func _check_bindings(player) -> void:
 
 func _run() -> void:
 	var player = load("res://lyre.tscn").instantiate()
+	# Timing assertions start on the first note. Only reset the in-memory fixture.
+	# check_score_tags.gd exercises the enabled metronome and four-beat count-in.
+	for option in ["metronome", "count_in", "strict_chords"]:
+		player.prefs.config.set_value("player", option, false)
+	player.prefs.config.set_value("player", "delay_ms", 0)
 	if player.prefs.config.has_section_key("player", "slide"):
 		player.prefs.config.erase_section_key("player", "slide")
 	root.add_child(player)
@@ -257,24 +262,56 @@ func _run() -> void:
 		assert(carousel.target == player.bank + tick + 1)
 	var pan := InputEventPanGesture.new()
 	pan.position = rotation.position
-	pan.delta = Vector2(-2, 0)
-	for tick in 3:
-		root.push_input(pan, true)
-		assert(carousel.target == player.bank + 2 - tick)
-	pan.delta = Vector2(0.375, 0)
+	for delta in [Vector2(-0.02, 0), Vector2(-2.2, 2), Vector2(0.1, 2)]:
+		pan.delta = delta
+		for tick in 110:
+			root.push_input(pan, true)
+	assert(carousel.target == player.bank + 3)
+	pan.delta = Vector2(-0.375, 0)
 	for tick in 5:
 		root.push_input(pan, true)
-	assert(carousel.target == player.bank + 1)
+	assert(carousel.target == player.bank + 3)
 	root.push_input(pan, true)
 	assert(carousel.target == player.bank + 2)
-	pan.delta = Vector2(-0.5, 0)
-	for tick in 4:
-		root.push_input(pan, true)
+	# Feed the full momentum tail on a virtual clock, independent of frame rate.
+	var now := Time.get_ticks_msec()
+	for tick in 60:
+		now += 16
+		pan.delta = Vector2(-8.0 if tick < 14 else -0.12, 0)
+		carousel.scroll_input(pan, now)
+	assert(carousel.target == player.bank + 2)
+	pan.delta = Vector2(-0.8, 0)
+	for tick in 8:
+		now += 16
+		carousel.scroll_input(pan, now)
+	assert(carousel.target == player.bank + 1)
+	pan.delta = Vector2(2, 0)
+	carousel.scroll_input(pan, now + 16)
+	assert(carousel.target == player.bank + 2)
+	pan.delta = Vector2(-1, 0)
+	carousel.scroll_input(pan, now + 32)
+	carousel.scroll_input(pan, now + 240)
+	assert(carousel.target == player.bank + 2)
+	carousel.scroll_input(pan, now + 256)
+	assert(carousel.target == player.bank + 1)
+	rotation.button_index = MOUSE_BUTTON_WHEEL_LEFT
+	rotation.factor = 0.25
+	for tick in 3:
+		carousel.scroll_input(rotation, now + 500)
+	assert(carousel.target == player.bank + 1)
+	carousel.scroll_input(rotation, now + 516)
 	assert(carousel.target == player.bank)
-	pan.delta = Vector2(0.1, 2)
-	root.push_input(pan, true)
+	rotation.factor = 3.5
+	carousel.scroll_input(rotation, now + 532)
+	rotation.factor = 1.0
+	carousel.scroll_input(rotation, now + 548)
 	assert(carousel.target == player.bank)
-	print("Continuous wheel and trackpad input at a fixed pointer PASS")
+	carousel.scroll_input(rotation, now + 800)
+	assert(carousel.target == player.bank - 1)
+	rotation.button_index = MOUSE_BUTTON_WHEEL_RIGHT
+	carousel.scroll_input(rotation, now + 816)
+	assert(carousel.target == player.bank)
+	print("Discrete wheel, precision scrolling, trackpad momentum and reversal PASS")
 	shortcut.keycode = KEY_SPACE
 	player._input(shortcut)
 	assert(player.instrument_selector.closing and not player.pedal_held)
@@ -297,7 +334,31 @@ func _run() -> void:
 	assert(player.name_glow.get_shader_parameter("accent") == Banks.BANKS[player.bank].color)
 	player._select_bank(previous,true)
 	player.prefs.bank_keys = original_switches
-	print("Instrument shortcuts PASS")
+	player._toggle_settings()
+	await create_timer(0.26).timeout
+	player.prefs.bank_keys = PackedInt32Array([KEY_LEFT, KEY_RIGHT])
+	var focused_slider: HSlider = player.sliders.diameter
+	player.pages.current_tab = 1
+	await process_frame
+	focused_slider.grab_focus()
+	_note_key(player, KEY_RIGHT, true)
+	assert(player.loading_index < 0 and player.bank == previous)
+	focused_slider.release_focus()
+	_note_key(player, KEY_RIGHT, true)
+	while player.loading_index >= 0:
+		await process_frame
+	assert(player.bank == (previous + 1) % Banks.BANKS.size())
+	player.pages.current_tab = 2
+	player.bank_buttons[1].pressed.emit()
+	player._rebind(player.prefs.keys[0])
+	assert(player.hint.text.contains(player.prefs.key_label(player.prefs.keys[0])))
+	player._listen(-1)
+	player.pages.current_tab = 0
+	player._toggle_settings()
+	player._select_bank(previous, true)
+	player.prefs.bank_keys = original_switches
+	await create_timer(0.23).timeout
+	print("Instrument shortcuts and focused layout slider PASS")
 	var next_button := player.toolbar.get_children().filter(func(child): return child is TextureButton and child.texture_normal.resource_path.ends_with("/Add.svg"))[0] as TextureButton
 	next_button.pressed.emit()
 	while player.loading_index >= 0:
@@ -441,7 +502,7 @@ func _run() -> void:
 	_touch(player, 2, touch_point, true)
 	assert(player.held[touch_pad] == 1)
 	player._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
-	assert(player.owners.is_empty() and player.control_pointers.is_empty())
+	assert(player.owners.is_empty() and player.pointers.controls.is_empty())
 	var glide := InputEventScreenDrag.new()
 	glide.index = 2
 	glide.position = touch_point
@@ -613,14 +674,24 @@ func _run() -> void:
 	assert(lesson.automatic and lesson.position_in_score == 1 and not lesson.paused)
 	assert(player.rack.state == state and player.score_track.bank == 4)
 	var controls = player.score_track
-	assert(controls.rate.visible and not controls.point_a.visible and controls.repeat.text == "整曲循环")
+	assert(controls.rate.visible and not controls.point_a.visible and controls.repeat.text.begins_with("整曲循环"))
 	controls.range_button.pressed.emit()
 	assert(not controls.rate.visible and controls.point_a.visible and controls.point_b.visible)
 	controls.point_a.pressed.emit()
-	assert(lesson.loop_a == 1 and controls.repeat.text == "区间循环")
+	assert(lesson.loop_a == 1 and controls.repeat.text.begins_with("区间循环"))
+	assert(controls.slider.size.x == 130 and player.practice_restart.get_parent() == controls.transport)
+	lesson.toggle_loop()
+	controls.slider.drag_started.emit()
+	controls.slider.value = 0
+	assert(lesson.position_in_score == 1 and controls.preview.visible)
+	controls.slider.drag_ended.emit(true)
+	assert(lesson.position_in_score == 0 and controls.restore_loop.visible)
+	controls.restore_loop.pressed.emit()
+	assert(lesson.looping and lesson.position_in_score == 1)
+	lesson.toggle_loop()
 	controls.full_score.pressed.emit()
 	controls.range_button.pressed.emit()
-	assert(controls.rate.visible and controls.repeat.text == "整曲循环" and lesson.position_in_score == 1)
+	assert(controls.rate.visible and controls.repeat.text.begins_with("整曲循环") and lesson.position_in_score == 1)
 	print("Compact loop controls and full score reset PASS")
 	assert(controls.transport.get_global_rect().end.x < controls.global_position.x + 145 * player.toolbar.scale.x)
 	assert(controls.slider.get_global_rect().end.x <= controls.transport.get_global_rect().end.x)
@@ -633,6 +704,42 @@ func _run() -> void:
 	assert(player.score_track.missing_pitches[1].is_empty())
 	assert(player.score_track.step_pitches[1].size() == 2)
 	lesson.stop()
+	lesson.editor.text = "A [QZ] S"
+	lesson._start(false)
+	player.slide_button.button_pressed = true
+	_touch(player, 11, controls.slider.get_global_rect().get_center(), true)
+	var drag := InputEventScreenDrag.new()
+	drag.index = 11
+	drag.position = player.centers[7]
+	player._input(drag)
+	assert(player.held[7] == 0 and lesson.position_in_score == 0)
+	_touch(player, 12, player.centers[7], true)
+	assert(player.held[7] == 1 and lesson.position_in_score == 1)
+	_touch(player, 12, player.centers[7], false)
+	_touch(player, 11, drag.position, false)
+	lesson.set_boundary(true)
+	lesson.toggle_loop()
+	player._select_bank(1, true)
+	assert(not lesson.incompatible and lesson.position_in_score == 1 and lesson.looping)
+	player._select_bank(4, true)
+	assert(lesson.incompatible and lesson.position_in_score == 1)
+	lesson.seek(1)
+	lesson.strike(0)
+	lesson._process(2.0)
+	assert(lesson.position_in_score == 1 and lesson.remaining.size() == 2)
+	player._select_bank(0, true)
+	assert(not lesson.incompatible and lesson.loop_a == 1)
+	lesson.strike(0)
+	lesson.strike(14)
+	assert(lesson.position_in_score == 2)
+	lesson.stop()
+	lesson._start(true)
+	controls.slider.drag_started.emit()
+	player._notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	lesson._process(0)
+	assert(not lesson.dragging and lesson.started)
+	lesson.stop()
+	print("Transport capture, focus recovery and practice bank continuity PASS")
 	player.sliders.safe_margin.value = 8
 	assert(is_equal_approx(player.safe_margin, player.size.x * 0.08))
 	player.sliders.safe_margin.value = 0
@@ -680,7 +787,24 @@ func _run() -> void:
 	panel._open_library()
 	assert(panel.titles.item_count == 1)
 	panel.titles.item_selected.emit(0)
-	assert(panel.archive_actions[2].text == "覆盖保存")
+	assert(panel.archive_actions[1].text == "打开")
+	panel.more.pressed.emit()
+	panel.search.grab_focus()
+	panel._layout_library(player.size.y * 0.55)
+	await process_frame
+	await process_frame
+	assert(panel.search_done.visible and panel.search.get_global_rect().end.y < player.size.y * 0.45 + 2)
+	panel._finish_name()
+	panel._begin_rename()
+	panel._layout_library(player.size.y * 0.55)
+	await process_frame
+	await process_frame
+	assert(panel.name_done.visible and panel.entry.get_global_rect().end.y < player.size.y * 0.45 + 2)
+	panel._finish_name()
+	assert(panel.confirm.visible and panel.accept_action.disabled)
+	panel.back()
+	assert(panel.entry.text == "Test" and panel.library_body.visible)
+	print("Mobile library search and rename keyboard PASS")
 	await create_timer(0.22).timeout
 	var archive_button: Button = panel.archive_actions[0]
 	archive_button.button_down.emit()

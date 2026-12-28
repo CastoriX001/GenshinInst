@@ -2,6 +2,7 @@ extends Control
 
 signal picture_changed
 
+const Styles = preload("res://src/ui/drawer_theme.gd")
 const FILE := "user://background.png"
 const MAX_FILE_BYTES := 32 * 1024 * 1024
 const MAX_PIXELS := 24_000_000
@@ -12,7 +13,10 @@ var waiting := false
 var poll_delay := 0.0
 var waited := 0.0
 var picker := FileDialog.new()
-var warning := AcceptDialog.new()
+var warning := CanvasLayer.new()
+var warning_message := Label.new()
+var warning_ok := Button.new()
+var previous_focus: Control
 
 func _ready() -> void:
 	set_process(false)
@@ -25,7 +29,7 @@ func _ready() -> void:
 	picker.use_native_dialog = true
 	picker.file_selected.connect(import_picture)
 	add_child(picker)
-	add_child(warning)
+	_build_warning()
 	if FileAccess.file_exists(FILE):
 		var image := _load_checked(FILE)
 		if image != null:
@@ -198,9 +202,55 @@ func reset() -> void:
 	picture_changed.emit()
 	queue_redraw()
 
+func _build_warning() -> void:
+	# The backdrop draws behind the stage. Errors must also cover open choices (layer 20).
+	warning.layer = 30
+	warning.hide()
+	add_child(warning)
+	var capture := BackBufferCopy.new()
+	capture.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+	warning.add_child(capture)
+	var shade := ColorRect.new()
+	var blur := ShaderMaterial.new()
+	blur.shader = preload("res://shaders/about_blur.gdshader")
+	shade.material = blur
+	shade.mouse_filter = MOUSE_FILTER_STOP
+	warning.add_child(shade)
+	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	shade.add_child(center)
+	center.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var card := PanelContainer.new()
+	Styles.modal_card(card, true)
+	center.add_child(card)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 12)
+	card.add_child(column)
+	column.add_child(Styles.modal_header("提示", dismiss_warning))
+	warning_message.custom_minimum_size = Vector2(384, 64)
+	warning_message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	warning_message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	warning_message.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	column.add_child(warning_message)
+	warning_ok.text = "确定"
+	warning_ok.custom_minimum_size = Vector2(150, Styles.ACTION_HEIGHT)
+	warning_ok.size_flags_horizontal = SIZE_SHRINK_CENTER
+	Styles.modal_action(warning_ok, true)
+	warning_ok.pressed.connect(dismiss_warning)
+	column.add_child(warning_ok)
+
 func show_error(message: String) -> void:
-	warning.dialog_text = message
-	warning.popup_centered()
+	warning_message.text = message
+	if not warning.visible:
+		previous_focus = get_viewport().gui_get_focus_owner()
+		warning.show()
+	warning_ok.grab_focus()
+
+func dismiss_warning() -> void:
+	warning.hide()
+	if is_instance_valid(previous_focus) and previous_focus.is_visible_in_tree():
+		previous_focus.grab_focus()
+	previous_focus = null
 
 func current_texture() -> Texture2D:
 	return picture if picture else preload("res://art/5c125a1.png")

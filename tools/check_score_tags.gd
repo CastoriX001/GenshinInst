@@ -222,9 +222,95 @@ func _run() -> void:
 	score.imported_times = []
 	assert(score._archive("读取", "test", file))
 	assert(score.editor.text == "ASD" and score.imported_times == [0, 100, 500])
+	score.stop()
+	score.set_speed(1)
+	score.editor.text = '{"songNotes":[{"key":"Key0","time":0},{"key":"Key1","time":137},{"key":"Key2","time":519}]}'
+	assert(score._archive("保存", "test", file))
+	var legacy := ConfigFile.new()
+	assert(legacy.load(file) == OK)
+	legacy.erase_section_key("score", "version")
+	assert(legacy.save(file) == OK)
+	score.editor.text = "A"
+	assert(score._archive("读取", "test", file))
+	score._start(true)
+	assert(score.timestamps == [0.0, 137.0, 519.0] and is_equal_approx(score.step_duration(), 0.137))
+	score.stop()
+	score.editor.text = "ASD"
+	legacy.erase_section_key("score", "text")
+	assert(legacy.save(file) == OK)
+	assert(not score._archive("读取", "test", file) and score.editor.text == "ASD")
+	legacy.set_value("score", "text", "AS")
+	for bad in [[1, 0], [0], "bad", [0, "wrong"]]:
+		legacy.set_value("score", "times", bad)
+		assert(legacy.save(file) == OK)
+		assert(not score._archive("读取", "test", file) and score.editor.text == "ASD")
+	print("Legacy Sky timing and invalid archive isolation PASS")
+	score.tempo.value = 240
+	score.audio_delay = 0.8
+	played.clear()
+	score._start(true)
+	score._process(0)
+	score.audio_delay = 0
+	score._process(0.26)
+	assert(score.pending_audio.size() == 2)
+	assert(is_equal_approx(score.pending_audio[1].wait - score.pending_audio[0].wait, 0.25))
+	for frame in 120:
+		var count := played.size()
+		score._process(1.0 / 60)
+		assert(played.size() <= count + 1)
+	assert(played.size() == 3 and played[0][0] == [7] and played[2][0] == [9])
+	print("Live delay adjustment PASS")
 	assert(score._archive("删除", "test", file))
 	DirAccess.remove_absolute(score.library_dir)
 	print("Library, speed, seek and repeat PASS")
+	score.stop()
+	# The headless driver may not mix audio. Simulate all beat events in one frame.
+	assert(is_equal_approx(score.click.stream.get_length(), 0.05))
+	assert(score.click.bus == &"Effects" and score.beat.is_connected(score._play_click))
+	score.beat.disconnect(score._play_click)
+	var ticks := []
+	score.beat.connect(func(left): ticks.append(left))
+	score.editor.text = "(=120)ASD"
+	score.set_speed(1)
+	score.count_in.button_pressed = true
+	score.metronome_enabled = true
+	score._start(true)
+	played.clear()
+	score._process(0)
+	score.toggle_pause()
+	score._process(1)
+	assert(ticks == [4] and played.is_empty())
+	score.toggle_pause()
+	for i in 3:
+		score._process(0.5)
+	assert(ticks == [4,3,2,1] and played.is_empty())
+	score._process(0.5)
+	assert(ticks.back() == 0 and played.size() == 1)
+	score.set_speed(2)
+	score._process(0.25)
+	assert(ticks.size() == 6 and played.size() == 2)
+	score.seek(0)
+	assert(score.count_left == 0)
+	score.stop()
+	ticks.clear()
+	score._start(false)
+	score._process(0)
+	score.strike(7)
+	assert(score.position_in_score == 0)
+	for i in 6:
+		score._process(0.25)
+	assert(ticks == [4,3,2,1,0,0,0] and score.position_in_score == 0)
+	score.strike(7)
+	assert(score.position_in_score == 1)
+	score.stop()
+	score.metronome_enabled = false
+	score._start(false)
+	score._process(0)
+	for i in 4:
+		score._process(0.25)
+	assert(not score.is_processing() and score.count_left == 0)
+	score.stop()
+	print("Count-in, metronome, pause, speed, seek and manual waiting PASS")
 	score.queue_free()
 	await process_frame
 	print("Score tags PASS")

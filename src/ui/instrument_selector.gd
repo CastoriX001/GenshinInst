@@ -14,8 +14,9 @@ const GOLD := Color("#e5c68a")
 const TITLE_SIZE := 30
 const DRAG_STEP := 235.0
 const DRAG_THRESHOLD := 12.0
-const PAN_STEP := 1.0
+const PAN_STEP := 2.0
 const PAN_IDLE_MS := 180
+const PAN_REPEAT_MS := 300
 
 var stage := Control.new()
 var description_panel := Panel.new()
@@ -29,6 +30,9 @@ var description_motion: Tween
 var transition: Tween
 var pan_total := 0.0
 var pan_time := -1000
+var pan_direction := 0
+var pan_repeat_at := 0
+var precise_wheel_until := 0
 var pointer := -2 # -2 is idle, -1 is mouse, nonnegative is a touch index.
 var origin := Vector2.ZERO
 var start_offset := 0.0
@@ -189,6 +193,8 @@ func _guide_selection() -> void:
 func present(index: int) -> void:
 	pan_total = 0.0
 	pan_time = -1000
+	pan_direction = 0
+	precise_wheel_until = 0
 	guide_start = -1 if rings.is_empty() else index
 	if transition:
 		transition.kill()
@@ -392,33 +398,57 @@ func _draw_instrument(slot: int) -> void:
 	stage.draw_set_transform(Vector2.ZERO)
 
 
-# Consume horizontal movement in steps, retaining fractional travel between events.
-func scroll_input(event: InputEvent) -> bool:
+# One short swipe advances one card. Discard overshoot and momentum during the
+# snap, but let a deliberate reversal take effect immediately.
+func _scroll_precise(delta: float, now: int) -> void:
+	var elapsed := now - pan_time
+	pan_time = now
+	if elapsed > PAN_IDLE_MS:
+		pan_direction = 0
+		pan_total = 0.0
+	if pan_total * delta < 0.0:
+		pan_total = 0.0
+	var direction := int(signf(delta))
+	var repeating := direction == pan_direction
+	if repeating:
+		if now < pan_repeat_at:
+			return
+		# Require sustained travel to repeat. Slow inertial tails fade away.
+		pan_total *= 1.0 - float(elapsed) / PAN_IDLE_MS
+	pan_total += delta
+	if absf(pan_total) >= (PAN_STEP * 2.0 if repeating else PAN_STEP):
+		pan_total = 0.0
+		pan_direction = direction
+		pan_repeat_at = now + PAN_REPEAT_MS
+		step(direction)
+
+
+func scroll_input(event: InputEvent, now := Time.get_ticks_msec()) -> bool:
 	if closing or pointer != -2:
 		return false
 	if event is InputEventPanGesture:
-		if absf(event.delta.x) <= absf(event.delta.y):
+		if absf(event.delta.x) <= maxf(0.04, absf(event.delta.y) * 1.35):
 			return false
-		var now := Time.get_ticks_msec()
-		if now - pan_time > PAN_IDLE_MS or pan_total * event.delta.x < 0:
-			pan_total = 0.0
-		pan_time = now
-		# A large single trackpad event should not skip across multiple icons.
-		pan_total += clampf(event.delta.x, -PAN_STEP, PAN_STEP)
-		if absf(pan_total) >= PAN_STEP:
-			var direction := int(signf(pan_total))
-			pan_total -= direction * PAN_STEP
-			step(direction)
+		_scroll_precise(event.delta.x, now)
 		return true
 	if event is InputEventMouseButton and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION:
+		var direction: int
 		match event.button_index:
 			MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_UP:
-				step(-1)
-				return true
+				direction = -1
 			MOUSE_BUTTON_WHEEL_RIGHT, MOUSE_BUTTON_WHEEL_DOWN:
-				step(1)
-				return true
+				direction = 1
+			_:
+				return false
+		# A precision scroll can briefly report exactly one notch mid-gesture.
+		if event.factor <= 0.0 or (is_equal_approx(event.factor, 1.0) and now >= precise_wheel_until):
+			step(direction)
+		else:
+			precise_wheel_until = now + PAN_IDLE_MS
+			_scroll_precise(direction * event.factor * PAN_STEP, now)
+		return true
 	return false
+
 
 func _gui_input(event: InputEvent) -> void:
 	if closing:

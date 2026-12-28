@@ -14,11 +14,38 @@ var error := ""
 var sections: Array[Dictionary] = []
 var _section := {}
 
+# The visual editor needs offsets in the original, unnormalised string. Keep
+# them opt-in so the playback/import path never builds a second representation.
+var spans: Array[Vector2i] = []
+var holds := {}
+var markers := {}
+var _editing := false
+var _line_start := 0
+var _tag_span := Vector2i.ZERO
+
+func tail_section() -> Dictionary:
+	return _section.duplicate()
+
+
+func _mark(key: String, value: int) -> bool:
+	if _editing:
+		# All previous steps have been flushed before reading a directive.
+		var index := sections.size()
+		if not markers.has(index):
+			markers[index] = []
+		markers[index].append({"key": key, "value": value, "span": _tag_span})
+	return true
+
+
 func _directive(line: String, inline := false) -> bool:
 	var fields := line.to_lower().replace("=", " ").replace("\t", " ").split(" ", false)
+	if fields.size() == 1 and fields[0] == "@concert" and not inline:
+		_section = _section.duplicate()
+		_section["concert"] = true
+		return _mark("concert", 1)
 	if fields.size() == 1 and fields[0] == "@reset":
 		_section = {}
-		return true
+		return _mark("reset", 0)
 	if fields.size() == 1 and fields[0] == "@4":
 		fields = PackedStringArray(["@grid", "4"])
 	if not inline and fields.size() > 1:
@@ -32,7 +59,7 @@ func _directive(line: String, inline := false) -> bool:
 		_section = _section.duplicate()
 		_section["pitch_button"] = delta
 		_section["transpose"] = 0 if delta == 0 else clampi(int(_section.get("transpose", 0)) + delta, -24, 24)
-		return true
+		return _mark("key", delta)
 	var key := fields[0].substr(1)
 	if not LIMITS.has(key):
 		if not inline:
@@ -48,7 +75,7 @@ func _directive(line: String, inline := false) -> bool:
 	if key == "transpose":
 		_section.erase("pitch_button")
 	_section[key] = fields[1].to_int()
-	return true
+	return _mark(key, _section[key])
 
 
 # Signed numbers are transposition. Unsigned digits remain numbered chords.
@@ -90,16 +117,26 @@ func _record_steps(steps: Array) -> void:
 		sections.append(_section)
 
 
-func parse(source: String, space_pause: bool, max_steps := 0) -> Array:
+func parse(source: String, space_pause: bool, max_steps := 0, editing := false) -> Array:
 	error = ""
 	error_line = -1
 	sections.clear()
+	_editing = editing
+	spans.clear()
+	holds.clear()
+	markers.clear()
 	_section = {}
 	var steps := []
 	var line_number := 0
+	var offset := 0
 	for raw in source.split("\n"):
 		line_number += 1
-		var line := _normalize(raw.strip_edges())
+		var stripped := raw.strip_edges()
+		var line := _normalize(stripped)
+		if _editing:
+			_line_start = offset + raw.find(stripped)
+			_tag_span = Vector2i(_line_start, _line_start + stripped.length())
+			offset += raw.length() + 1
 		if line.is_empty() or line.begins_with("#") or line.begins_with("//"):
 			continue
 		error_column = 0
@@ -111,7 +148,7 @@ func parse(source: String, space_pause: bool, max_steps := 0) -> Array:
 			error = tr("第 %d 行，第 %d 列 · %s") % [line_number, error_column + 1, tr(error)]
 			return []
 		_record_steps(steps)
-	if not steps.any(func(step): return not step.is_empty()):
+	if not _editing and not steps.any(func(step): return not step.is_empty()):
 		error = "乐谱中至少需要一个音。"
 		return []
 	return steps
@@ -119,6 +156,7 @@ func parse(source: String, space_pause: bool, max_steps := 0) -> Array:
 
 func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> bool:
 	var chord := []
+	var chord_start := 0
 	var closing := ""
 	var gap := false
 	var can_pause := false
@@ -135,12 +173,18 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 			if not sections[-1].has("hold"):
 				sections[-1] = sections[-1].duplicate()
 			sections[-1]["hold"] = int(sections[-1].get("hold", 0)) + 1
+			if _editing:
+				var index := steps.size() - 1
+				if not holds.has(index):
+					holds[index] = []
+				holds[index].append(_line_start + pos)
 			pos += 1
 			gap = false
 			continue
 		if max_steps > 0 and steps.size() >= max_steps:
 			error = "谱面过长，请分段练习。"
 			return false
+		var start := _line_start + pos
 		var c := line[pos]
 		pos += 1
 		if closing.is_empty() and PAIRS.has(c):
@@ -152,6 +196,8 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 			if not tag.is_empty():
 				_record_steps(steps)
 				error_length = end - pos + 2
+				if _editing:
+					_tag_span = Vector2i(start, _line_start + end + 1)
 				if not _directive(tag, true):
 					return false
 				pos = end + 1
@@ -177,6 +223,8 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 				error = "休止符请写在和弦外。"
 				return false
 			steps.append([])
+			if _editing:
+				spans.append(Vector2i(start, _line_start + pos))
 			gap = false
 			can_pause = false
 			continue
@@ -185,12 +233,19 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 				error = "谱面过长，请分段练习。"
 				return false
 			steps.append([])
+			if _editing:
+				# An implicit rest belongs just before the next token, after
+				# any inline markers in the intervening whitespace.
+				spans.append(Vector2i(start, start))
 			gap = false
 		if PAIRS.has(c) and closing.is_empty():
 			closing = PAIRS[c]
+			chord_start = start
 			continue
 		if c == closing and chord.size() >= 1:
 			steps.append(chord)
+			if _editing:
+				spans.append(Vector2i(chord_start, _line_start + pos))
 			chord = []
 			closing = ""
 			can_pause = true
@@ -215,6 +270,8 @@ func _line(line: String, space_pause: bool, steps: Array, max_steps: int) -> boo
 			return false
 		if closing.is_empty():
 			steps.append([pad])
+			if _editing:
+				spans.append(Vector2i(start, _line_start + pos))
 			can_pause = true
 		elif pad in chord:
 			error = tr("和弦中重复了 %s 键。") % c

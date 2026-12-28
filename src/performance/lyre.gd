@@ -1,5 +1,7 @@
 extends Control
 
+const Styles = preload("res://src/ui/drawer_theme.gd")
+
 signal initialized
 var staged_start := false
 var tutorial: Control
@@ -19,16 +21,25 @@ const PITCH_LABELS := ["降八度", "降半音", "原调", "升半音", "升八�
 const PITCH_STEPS := [-12, -1, 0, 1, 12]
 var waiting_key := -1
 var hint := Label.new()
+var bank_notice := Label.new()
+var notice_motion: Tween
 var sliders := {}
 var volume := 100
 var delay_ms := 0
 var practice := preload("res://src/score/practice.gd").new()
+var composer := preload("res://src/score/composer.gd").new()
+var metronome := preload("res://src/ui/metronome_control.gd").new()
 var practice_status := Label.new()
 var score_track := preload("res://src/score/score_track.gd").new()
 var header_controls := {}
 var header_shift := 0.0
 var practice_button := Button.new()
-var practice_restart := Button.new()
+var take := preload("res://src/performance/take.gd").new()
+var collection := preload("res://src/ui/collection_panel.gd").new()
+var record_button := Button.new()
+var replay_cover := Control.new()
+var replay_stop := Button.new()
+var practice_restart := score_track.action
 var preview_fade: Tween
 var preview_hits: Array[AudioStreamPlayer] = []
 var preview_requested := false
@@ -50,7 +61,7 @@ var save_timer := Timer.new()
 var pages := TabContainer.new()
 const ButtonMotion = preload("res://src/ui/button_motion.gd")
 const Instruments = preload("res://src/performance/instruments.gd")
-const NOTES := ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+const Pitch := preload("res://src/score/sounding_pitch.gd")
 const STEPS := [0, 2, 4, 5, 7, 9, 11]
 var bank := 0
 var transpose := 0
@@ -100,7 +111,7 @@ var panel_scale := 1.0
 var panel_progress := 0.0
 var drawer_sized := false
 var drawer_dirty := false
-var control_pointers := {}
+var pointers := preload("res://src/performance/pointer_router.gd").new()
 const PAD_CHORD := preload("res://art/pad_chord.svg")
 const PAD_FLAT_TINT := preload("res://art/pad_flat_tint.svg")
 const PAD_SHARP := preload("res://art/pad_sharp.svg")
@@ -111,7 +122,7 @@ const PAD_BASE := preload("res://art/pad_base.svg")
 const PAD_DRUM := preload("res://art/pad_drum.svg")
 enum LabelMode { KEYS, SOLFEGE, NUMBERS }
 var label_mode := LabelMode.SOLFEGE
-var keycap := preload("res://src/ui/drawer_theme.gd").box(Color("#fffefb"), 3)
+var keycap := Styles.box(Color("#fffefb"), 3)
 const SOLFEGE := ["do", "re", "mi", "fa", "sol", "la", "ti"]
 var note_images: Array[Texture2D] = []
 var active_pads: Array = []
@@ -123,7 +134,6 @@ const ECHO_RING := preload("res://art/echo_ring.svg")
 const RING := preload("res://art/around.svg")
 const LEVEL := -7.0
 var input_generation := 0
-var active_pointers := {}
 var owners := {} # Input source -> screen pad, ordered from high to low.
 var held := PackedInt32Array()
 var pulses := PackedFloat32Array()
@@ -224,8 +234,36 @@ func _ready() -> void:
 		button.connect_motion()
 	if staged_start:
 		await get_tree().process_frame
+	add_child(take)
+	add_child(collection)
+	add_child(replay_cover)
+	replay_cover.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	replay_cover.mouse_filter = MOUSE_FILTER_STOP
+	replay_cover.hide()
+	replay_stop.reparent(replay_cover, false)
+	replay_stop.pressed.connect(take.stop_replay)
+	take.finished.connect(_take_finished)
+	take.clock_changed.connect(_take_clock)
 	add_child(practice)
-	for overlay in [instrument_selector, about, practice]:
+	composer.player = self
+	toolbar.add_child(composer)
+	practice.compose_requested.connect(composer.present)
+	practice.metronome_enabled = prefs.config.get_value("player", "metronome", false) == true
+	practice.count_in.set_pressed_no_signal(prefs.config.get_value("player", "count_in", false) == true)
+	practice.count_in.toggled.connect(func(enabled):
+		prefs.config.set_value("player", "count_in", enabled)
+		_save())
+	practice.click.bpm = prefs.number("metronome_bpm", 30, 300, 80)
+	metronome.lesson = practice
+	settings_anchor.add_child(metronome)
+	metronome.tempo_changed.connect(func(bpm):
+		prefs.config.set_value("player", "metronome_bpm", bpm)
+		save_timer.start())
+	metronome.follow_changed.connect(func(enabled):
+		prefs.config.set_value("player", "metronome", enabled)
+		_save())
+	practice.visibility_changed.connect(metronome.close)
+	for overlay in [instrument_selector, about, practice, collection]:
 		overlay.visibility_changed.connect(_sync_overlay_capture)
 	rack.bpm = practice.tempo.value
 	practice.tempo.value_changed.connect(func(value):
@@ -242,8 +280,15 @@ func _ready() -> void:
 	practice.pitch_changed.connect(_flash_pitch)
 	practice.play_step.connect(_play_step)
 	get_window().mouse_exited.connect(_clear_pad_hover)
-	for overlay in [instrument_selector, about, backdrop.picker, backdrop.warning]:
+	for overlay in [instrument_selector, about, collection, backdrop.picker, backdrop.warning]:
 		overlay.visibility_changed.connect(_refresh_pad_hover)
+	backdrop.warning.visibility_changed.connect(func():
+		if backdrop.warning.visible:
+			_release_inputs()
+			if tutorial != null:
+				tutorial.cancel_input()
+			if instrument_selector.visible:
+				instrument_selector.cancel_drag())
 	_select_bank(Instruments.saved_index(prefs.config.get_value("player", "bank", "lyre")), true)
 	_set_pitch(prefs.number("pitch", -24, 24, 0))
 	if staged_start:
@@ -271,7 +316,7 @@ func _ready() -> void:
 		instrument_selector.warm_up.call_deferred(bank)
 
 func _sync_overlay_capture() -> void:
-	capture.visible = confirmation.visible or instrument_selector.visible or about.visible or practice.visible
+	capture.visible = collection.visible or confirmation.visible or instrument_selector.visible or about.visible or practice.visible
 
 func _warm_settings_ui() -> void:
 	# First opening the drawer initializes its font atlas and glass shader.
@@ -395,12 +440,12 @@ func _build_toolbar() -> void:
 		if control.mouse_filter != Control.MOUSE_FILTER_IGNORE or control == title_icon:
 			header_controls[control] = control.position.y
 	toolbar.draw.connect(_draw_header)
-	for button in [practice_button, practice_restart, pedal]:
+	for button in [practice_button, record_button, replay_stop, pedal]:
 		button.focus_mode = Control.FOCUS_NONE
 		button.size = Vector2(122, 42)
-		button.add_theme_stylebox_override("normal", preload("res://src/ui/drawer_theme.gd").box(Color("#123d5470"), 21, Color("#fffaf099")))
-		button.add_theme_stylebox_override("hover", preload("res://src/ui/drawer_theme.gd").box(Color("#225464cc"), 21))
-		var pressed_style := preload("res://src/ui/drawer_theme.gd").box(Color("#163e50ee"), 21, Color("#f6d795"))
+		button.add_theme_stylebox_override("normal", Styles.box(Color("#123d5470"), 21, Color("#fffaf099")))
+		button.add_theme_stylebox_override("hover", Styles.box(Color("#225464cc"), 21))
+		var pressed_style := Styles.box(Color("#163e50ee"), 21, Color("#f6d795"))
 		button.add_theme_stylebox_override("pressed", pressed_style)
 		button.add_theme_stylebox_override("hover_pressed", pressed_style)
 		toolbar.add_child(button)
@@ -414,26 +459,23 @@ func _build_toolbar() -> void:
 		pedal_latched = pedal.button_pressed
 		pedal.button_pressed = pedal_latched or pedal_held)
 	pedal.toggled.connect(func(enabled):
+		take.log_event("pedal",enabled)
 		pedal.text = ("●  " + tr("延音")) if enabled else "延音"
 		if not enabled:
 			for slot in pedal_slots.keys():
 				_finish_note(slot)
 			pedal_slots.clear())
+	practice_button.add_theme_stylebox_override("disabled", Styles.box(Color("#123d5438"),21,Color("#fffaf04d")))
+	record_button.position = Vector2(818, 180)
+	record_button.text = "演奏录制"
+	record_button.pressed.connect(_record_action)
 	practice_button.position = Vector2(818, 126)
 	practice_button.text = "乐谱演奏"
 	practice_button.pressed.connect(_toggle_practice)
-	practice_restart.position = Vector2(818, 180)
-	practice_restart.text = "重新练习"
-	practice_restart.hide()
-	practice_restart.pressed.connect(func():
-		if practice.automatic:
-			practice.toggle_pause()
-		else:
-			practice.restart())
 	score_track.lesson = practice
 	toolbar.add_child(score_track)
 	practice_status.position = Vector2(6, 5)
-	practice_status.size = Vector2(218, 46)
+	practice_status.size = Vector2(128, 46)
 	practice_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	practice_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	practice_status.clip_text = true
@@ -443,6 +485,7 @@ func _build_toolbar() -> void:
 	practice_status.add_theme_constant_override("shadow_offset_x", 0)
 	practice_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	score_track.transport.add_child(practice_status)
+	score_track.transport.move_child(practice_status, 0)
 	mode_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(mode_layer)
 	unlock_hint.text = "轻点右上方空白处显示「恢复界面」，或按 Esc 退出"
@@ -462,19 +505,18 @@ func _build_toolbar() -> void:
 	performance_lock.size = Vector2(122, 42)
 	performance_lock.text = "纯净演奏"
 	performance_lock.tooltip_text = "隐藏界面，轻点右上方空白处显示「恢复界面」，或按 Esc 退出"
-	var styles := preload("res://src/ui/drawer_theme.gd")
-	performance_lock.add_theme_stylebox_override("normal", styles.box(Color("#123d5470"), 21, Color("#fffaf099")))
-	performance_lock.add_theme_stylebox_override("hover", styles.box(Color("#225464cc"), 21))
-	performance_lock.add_theme_stylebox_override("pressed", styles.box(Color("#fffaf0"), 21))
-	performance_lock.add_theme_color_override("font_pressed_color", styles.TEAL)
-	performance_lock.add_theme_color_override("font_hover_pressed_color", styles.TEAL)
+	performance_lock.add_theme_stylebox_override("normal", Styles.box(Color("#123d5470"), 21, Color("#fffaf099")))
+	performance_lock.add_theme_stylebox_override("hover", Styles.box(Color("#225464cc"), 21))
+	performance_lock.add_theme_stylebox_override("pressed", Styles.box(Styles.PAPER, 21))
+	performance_lock.add_theme_color_override("font_pressed_color", Styles.TEAL)
+	performance_lock.add_theme_color_override("font_hover_pressed_color", Styles.TEAL)
 	performance_lock.toggled.connect(_lock_performance)
 	mode_layer.add_child(performance_lock)
 	settings_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(settings_anchor)
 	settings_toggle = _icon(settings_anchor, "setting", Vector2(25, 25), 50, _toggle_settings)
 	add_child(drawer)
-	preload("res://src/ui/drawer_theme.gd").apply(drawer)
+	Styles.apply(drawer)
 	drawer.hide()
 	var surface := ColorRect.new()
 	surface.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -513,6 +555,14 @@ func _build_toolbar() -> void:
 	settings_heading.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	settings_heading.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	drawer.add_child(settings_heading)
+	bank_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bank_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bank_notice.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	bank_notice.add_theme_stylebox_override("normal", Styles.box(Color("#102f40fa"), 12, Styles.GOLD))
+	bank_notice.position = Vector2(SETTINGS_INSET, 84)
+	bank_notice.size = Vector2(SETTINGS_WIDTH, 52)
+	bank_notice.hide()
+	drawer.add_child(bank_notice)
 	_build_language(content)
 	_build_label_modes(content)
 	_build_play_modes(content)
@@ -546,10 +596,11 @@ func _build_toolbar() -> void:
 	for slider in drawer.find_children("*", "HSlider", true, false):
 		slider.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	toolbar.add_child(count_label)
-	count_label.position = Vector2(828, 178)
+	count_label.position = Vector2(818, 226)
 	_update_count()
 
 func _lock_performance(locked: bool) -> void:
+	metronome.set_locked(locked)
 	restore_visible = false
 	if locked and panel_open:
 		_toggle_settings()
@@ -664,6 +715,7 @@ func _fit_title() -> void:
 	header_controls[instrument_name] = 69.0 - instrument_name.size.y * 0.5
 
 func _apply_language() -> void:
+	metronome.refresh()
 	if pedal.button_pressed:
 		pedal.text = "●  " + tr("延音")
 	var english := TranslationServer.get_locale() == "en"
@@ -697,7 +749,7 @@ func _apply_language() -> void:
 	for i in Instruments.BANKS.size():
 		instrument_picker.set_item_text(i, tr(Instruments.BANKS[i].name))
 	instrument_picker.add_theme_font_size_override("font_size", 16 if english else 18)
-	for button in [practice_button, practice_restart, performance_lock, pedal]:
+	for button in [practice_button, record_button, replay_stop, performance_lock, pedal]:
 		button.add_theme_font_size_override("font_size", 14 if english else 17)
 		button.position.x = 776 if english else 818
 		button.size.x = 164 if english else 122
@@ -735,7 +787,7 @@ func _build_label_modes(content: VBoxContainer) -> void:
 		option.button_pressed = i == label_mode
 		option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		option.custom_minimum_size.y = 46
-		option.add_theme_color_override("font_hover_pressed_color", Color("#fffaf0"))
+		option.add_theme_color_override("font_hover_pressed_color", Styles.PAPER)
 		option.pressed.connect(func():
 			label_mode = i as LabelMode
 			prefs.config.set_value("player", "label_mode", i)
@@ -809,8 +861,8 @@ func _build_general(content: VBoxContainer) -> void:
 	info.expand_icon = true
 	info.add_theme_constant_override("icon_max_width", 20)
 	info.add_theme_constant_override("h_separation", 1)
-	info.add_theme_color_override("icon_normal_color",Color("#334959"))
-	info.add_theme_color_override("icon_hover_color",Color("#287872"))
+	info.add_theme_color_override("icon_normal_color",Styles.INK)
+	info.add_theme_color_override("icon_hover_color",Styles.TEAL)
 	var actions := HBoxContainer.new()
 	actions.name = "HeaderActions"
 	actions.position = Vector2(SETTINGS_INSET + SETTINGS_WIDTH - 260, 20)
@@ -841,7 +893,6 @@ func _build_general(content: VBoxContainer) -> void:
 	if OS.get_name() == "iOS":
 		exit.hide()
 		actions.alignment = BoxContainer.ALIGNMENT_END
-	var styles := preload("res://src/ui/drawer_theme.gd")
 	add_child(confirmation)
 	confirmation.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	confirmation.hide()
@@ -856,16 +907,16 @@ func _build_general(content: VBoxContainer) -> void:
 	var card := exit_card
 	card.resized.connect(func(): card.pivot_offset = card.size / 2)
 	center.add_child(card)
-	styles.modal_card(card)
+	Styles.modal_card(card)
 	var column := VBoxContainer.new()
 	card.add_child(column)
 	column.add_theme_constant_override("separation", 12)
-	column.add_child(styles.modal_header("退出游戏", _animate_confirmation.bind(false)))
+	column.add_child(Styles.modal_header("退出游戏", _animate_confirmation.bind(false)))
 	var prompt := Label.new()
 	prompt.custom_minimum_size = Vector2(350, 64)
 	prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	prompt.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	prompt.add_theme_color_override("font_color", styles.PAPER)
+	prompt.add_theme_color_override("font_color", Styles.PAPER)
 	prompt.text = "确定结束演奏并退出游戏？"
 	column.add_child(prompt)
 	var buttons := HBoxContainer.new()
@@ -877,7 +928,7 @@ func _build_general(content: VBoxContainer) -> void:
 	for button in [cancel,confirm]:
 		button.custom_minimum_size = Vector2(150,42)
 		buttons.add_child(button)
-		styles.modal_action(button,button == confirm)
+		Styles.modal_action(button,button == confirm)
 	cancel.text = "取消"
 	confirm.text = "退出"
 	cancel.pressed.connect(_animate_confirmation.bind(false))
@@ -891,6 +942,9 @@ func _build_general(content: VBoxContainer) -> void:
 			_toggle_settings())
 
 func _show_instrument_selector() -> void:
+	metronome.close()
+	if composer.visible:
+		composer.stop_preview()
 	_release_inputs()
 	_effect("open")
 	instrument_selector.present(bank)
@@ -909,6 +963,11 @@ func _guide_glow(pad: int) -> void:
 
 
 func _show_tutorial(linked := false) -> void:
+	metronome.close()
+	practice.click.stop_free()
+	if take.recording:
+		take.finish()
+		return
 	if tutorial != null or quitting:
 		return
 	_release_inputs()
@@ -926,15 +985,20 @@ func _show_about() -> void:
 	about.present()
 
 func _release_inputs() -> void:
+	if composer.visible:
+		composer.end_chord()
+	if take.recording:
+		for i in held.size():
+			if held[i] > 0:
+				take.log_event("up", i)
 	pedal_held = false
 	pedal.button_pressed = pedal_latched
 	input_generation += 1
-	active_pointers.clear()
+	pointers.clear()
 	for pad in sustained_slots.keys():
 		_release_sustain(pad)
 	key_sources.clear()
 	owners.clear()
-	control_pointers.clear()
 	held.fill(0)
 	if practice.strict_chords:
 		practice.reset_chord()
@@ -981,13 +1045,16 @@ func _sync_playable_pads() -> void:
 	active_pads = Instruments.playable(bank, piano_button.button_pressed)
 	if _piano_active():
 		_ensure_voices(Instruments.PAD_COUNT)
-	practice.pads = active_pads
 	pitch_maps.clear()
+	practice.change_instrument(bank, active_pads)
+	if composer.visible:
+		composer.refresh()
 
 func _mode_changed(enabled: bool, option: String) -> void:
 	_release_inputs()
 	prefs.config.set_value("player", option, enabled)
 	if option == "piano":
+		take.log_event("piano", enabled)
 		if not enabled and practice.steps.any(func(step): return step.any(func(note): return note >= 21)):
 			practice.stop()
 		_sync_playable_pads()
@@ -1002,7 +1069,7 @@ func _scroll_content(scroll: ScrollContainer) -> VBoxContainer:
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.scroll_deadzone = 8
 	scroll.gui_input.connect(_scroll_settings.bind(scroll))
-	preload("res://src/ui/drawer_theme.gd").modal_scroll(scroll.get_v_scroll_bar())
+	Styles.modal_scroll(scroll.get_v_scroll_bar(), true)
 	var margin := MarginContainer.new()
 	margin.size_flags_horizontal = SIZE_EXPAND_FILL
 	margin.add_theme_constant_override("margin_right", 16)
@@ -1028,14 +1095,14 @@ func _build_play_modes(page: VBoxContainer) -> void:
 	var modes := VBoxContainer.new()
 	modes.add_theme_constant_override("separation", 10)
 	page.add_child(modes)
-	_setting_switch(piano_button, "12 键模式（实验性）", "每个音区增加五个半音键")
-	_setting_switch(slide_button, "滑动演奏", "按住并滑过琴键，连续弹奏多个音")
+	Styles.setting_switch(piano_button, "12 键模式（实验性）", "每个音区增加五个半音键")
+	Styles.setting_switch(slide_button, "滑动演奏", "按住并滑过琴键，连续弹奏多个音")
 	for button in [piano_button, slide_button]:
 		var option := "piano" if button == piano_button else "slide"
 		button.set_pressed_no_signal(prefs.config.get_value("player", option, button == slide_button))
 		button.toggled.connect(_mode_changed.bind(option))
 		modes.add_child(button)
-	_setting_switch(strict_toggle, "严格跟练", "和弦中的目标键需同时按住")
+	Styles.setting_switch(strict_toggle, "严格跟练", "和弦中的目标键需同时按住")
 	practice.strict_chords = prefs.config.get_value("player", "strict_chords", false) == true
 	strict_toggle.set_pressed_no_signal(practice.strict_chords)
 	strict_toggle.toggled.connect(func(enabled):
@@ -1065,7 +1132,7 @@ func _build_layout_page() -> void:
 		var reading := Label.new()
 		var suffix := "%" if option == "safe_margin" else ""
 		reading.text = str(int(slider.value)) + suffix
-		reading.add_theme_color_override("font_color", Color("#ffe2a4"))
+		reading.add_theme_color_override("font_color", Styles.HINT)
 		var row := HBoxContainer.new()
 		row.add_child(label)
 		row.add_child(reading)
@@ -1214,68 +1281,19 @@ func _build_instrument_page() -> void:
 	details.add_child(instrument_description)
 
 
-func _setting_switch(toggle: CheckButton, title: String, detail: String) -> void:
-	var styles := preload("res://src/ui/drawer_theme.gd")
-	toggle.focus_mode = FOCUS_NONE
-	toggle.custom_minimum_size.y = 68
-	toggle.tooltip_text = title
-	for state in ["normal", "hover", "pressed", "hover_pressed"]:
-		var active: bool = state in ["pressed", "hover_pressed"]
-		var fill := Color("#21615faa") if active else Color("#12334999")
-		var box := styles.box(fill, 14, Color("#8edec694") if active else Color("#b3d6db45"))
-		box.content_margin_right = 16
-		toggle.add_theme_stylebox_override(state, box)
-	var lines := VBoxContainer.new()
-	toggle.add_child(lines)
-	lines.mouse_filter = MOUSE_FILTER_IGNORE
-	lines.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	lines.offset_left = 16
-	lines.offset_right = -72
-	lines.alignment = BoxContainer.ALIGNMENT_CENTER
-	for i in 2:
-		var label := Label.new()
-		label.text = title if i == 0 else detail
-		label.clip_text = true
-		label.mouse_filter = MOUSE_FILTER_IGNORE
-		label.add_theme_font_size_override("font_size", 17 if i == 0 else 14)
-		label.add_theme_color_override("font_color", styles.PAPER if i == 0 else Color("#c1dbe0"))
-		lines.add_child(label)
-
 func _register_label(grid: GridContainer, row: int) -> void:
 	var label := Label.new()
 	label.text = ["高音", "中音", "低音"][row]
 	label.custom_minimum_size.x = 38
 	label.add_theme_font_size_override("font_size", 14)
-	label.add_theme_color_override("font_color", Color("#c1dbe0"))
+	label.add_theme_color_override("font_color", Styles.MUTED)
 	grid.add_child(label)
 
 func _note_button(grid: Container, index: int) -> Button:
-	var styles := preload("res://src/ui/drawer_theme.gd")
 	var button := Button.new()
-	button.custom_minimum_size = Vector2(40, 64)
-	button.size_flags_horizontal = SIZE_EXPAND_FILL
-	button.focus_mode = FOCUS_NONE
-	button.clip_text = true
+	Styles.binding_face(button)
 	button.pressed.connect(_listen.bind(index))
 	grid.add_child(button)
-	# Leave the upper band transparent so the note sits above the keycap.
-	var colors := {"normal": styles.PAPER, "hover": Color("#d6f3eb"),
-		"pressed": styles.TEAL, "disabled": Color("#b6c6c84d")}
-	for state in colors:
-		var cap := styles.box(colors[state], 9)
-		cap.expand_margin_top = -25
-		cap.content_margin_top = 25
-		button.add_theme_stylebox_override(state, cap)
-	var note := Label.new()
-	note.name = "Note"
-	note.mouse_filter = MOUSE_FILTER_IGNORE
-	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	note.add_theme_font_size_override("font_size", 15)
-	note.add_theme_color_override("font_color", Color("#ffe2a4"))
-	button.add_child(note)
-	note.set_anchors_and_offsets_preset(PRESET_TOP_WIDE)
-	note.offset_bottom = 24
 	return button
 
 func _show_binding(button: Button, note: String, caption: String) -> void:
@@ -1292,7 +1310,7 @@ func _show_binding(button: Button, note: String, caption: String) -> void:
 func _binding_heading(page: VBoxContainer, caption: String) -> void:
 	var heading := Label.new()
 	heading.text = caption
-	heading.add_theme_color_override("font_color", Color("#ffe2a4"))
+	heading.add_theme_color_override("font_color", Styles.HINT)
 	heading.add_theme_font_size_override("font_size", 16)
 	page.add_child(heading)
 
@@ -1300,7 +1318,19 @@ func _build_keys_page() -> void:
 	var panel := VBoxContainer.new()
 	panel.name = "键盘映射"
 	pages.add_child(panel)
-	panel.add_child(hint)
+	var shortcuts := HBoxContainer.new()
+	panel.add_child(shortcuts)
+	hint.size_flags_horizontal = SIZE_EXPAND_FILL
+	shortcuts.add_child(hint)
+	var presets := Button.new()
+	presets.text = "键位预设"
+	presets.custom_minimum_size = Vector2(100,42)
+	presets.focus_mode = FOCUS_NONE
+	presets.pressed.connect(func():
+		_release_inputs()
+		_listen(-1)
+		collection.present(true))
+	shortcuts.add_child(presets)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = SIZE_EXPAND_FILL
 	panel.add_child(scroll)
@@ -1319,7 +1349,7 @@ func _build_keys_page() -> void:
 		if pad % 7 == 0:
 			_register_label(grid, pad / 7)
 		key_buttons.append(_note_button(grid, pad))
-	_setting_switch(direct_toggle, "独立半音键", "单键弹奏半音，也可按住 Shift 切换")
+	Styles.setting_switch(direct_toggle, "独立半音键", "单键弹奏半音，也可按住 Shift 切换")
 	direct_toggle.set_pressed_no_signal(prefs.direct_enabled)
 	direct_toggle.toggled.connect(func(enabled):
 		_release_inputs()
@@ -1404,7 +1434,7 @@ func _listen(pad: int) -> void:
 	_refresh_bindings(pad)
 
 func _refresh_bindings(pad: int) -> void:
-	hint.text = "多个音可绑定同一个键。按住延音键踩下踏板。" if pad < 0 else "请按新键，再点一次或按 Esc 取消。"
+	hint.text = "同键可合奏，按住延音键踩下踏板。" if pad < 0 else "请按新键，再点一次或按 Esc 取消。"
 	if pad < 0 and _piano_active():
 		hint.text = "按住 Shift 加原键，弹右侧半音。"
 	direct_toggle.visible = _piano_active()
@@ -1441,6 +1471,33 @@ func _refresh_bindings(pad: int) -> void:
 		_show_binding(key_buttons[i], title, caption)
 		key_buttons[i].tooltip_text = tr(PITCH_LABELS[index]) + "  →  " + caption
 
+func _key_conflict(code: int) -> void:
+	var owners_text := PackedStringArray()
+	for i in prefs.keys.size():
+		if prefs.keys[i] != code:
+			continue
+		if i >= 21:
+			owners_text.append(tr(PITCH_LABELS[i - 21]))
+		else:
+			owners_text.append(_note_owner(i))
+	for i in prefs.sharp_keys.size():
+		if prefs.sharp_keys[i] == code:
+			owners_text.append(_note_owner(21 + i))
+	for i in 2:
+		if prefs.bank_keys[i] == code:
+			owners_text.append(tr(["上一件", "下一件"][i]))
+	if owners_text.is_empty():
+		hint.text = "此键已占用或为修饰键，请换一个键。"
+	else:
+		hint.text = tr("%s 已绑定至 %s，请换一个键。") % [prefs.key_label(code), " · ".join(owners_text)]
+
+func _note_owner(note: int) -> String:
+	var row := int(Instruments.natural(note) / 7)
+	var name_text := _mapping_note(note)
+	if name_text == "—":
+		name_text = prefs.DEFAULT_KEYS[Instruments.natural(note)] + ("♯" if note >= 21 else "")
+	return tr(["高音", "中音", "低音"][row]) + " " + name_text
+
 func _rebind(code: int) -> void:
 	if code == KEY_ESCAPE:
 		_listen(-1)
@@ -1450,18 +1507,18 @@ func _rebind(code: int) -> void:
 		return
 	if waiting_key >= BANK_BINDING:
 		if not prefs.bind_bank(waiting_key - BANK_BINDING, code):
-			hint.text = "此键已占用或为修饰键，请换一个键。"
+			_key_conflict(code)
 			return
 	elif code in prefs.bank_keys and code not in prefs.keys and code not in prefs.sharp_keys:
-		hint.text = "此键已用于切换乐器。"
+		_key_conflict(code)
 		return
 	elif waiting_key >= EXTRA_BINDING:
 		if not prefs.bind_sharp(waiting_key - EXTRA_BINDING, code):
-			hint.text = "此键已占用或为 Shift，请换一个键。"
+			_key_conflict(code)
 			sharp_buttons[waiting_key - EXTRA_BINDING].text = "×"
 			return
 	elif not prefs.bind_key(waiting_key, code):
-		hint.text = "变调和延音需独立键位。"
+		_key_conflict(code)
 		return
 	_release_inputs()
 	_listen(-1)
@@ -1474,6 +1531,8 @@ func _save_timer_setup() -> void:
 	add_child(save_timer)
 
 func _save() -> void:
+	if take.replaying:
+		return
 	save_timer.stop()
 	if ready_to_save and prefs.save(Instruments.BANKS[bank].id, transpose, volume) != OK:
 		backdrop.show_error("设置保存失败，请检查存储空间。")
@@ -1531,15 +1590,18 @@ func _position_drawer(progress: float) -> void:
 		if control is TextureButton:
 			control.disabled = progress > 0.5 and bounds.intersects(control.get_global_rect())
 	drawer.modulate.a = progress
+	metronome.modulate.a = 1.0 - progress
 	settings_toggle.modulate.a = 1.0 - progress
 	settings_toggle.disabled = progress > 0.5
 	back_button.disabled = progress <= 0.5
 	_refresh_pad_hover()
 
 func _toggle_settings() -> void:
+	metronome.close()
 	if waiting_key >= 0:
 		_listen(-1)
 	_preview_layout(null)
+	bank_notice.hide()
 	panel_open = not panel_open
 	if panel_open:
 		drawer_margin = safe_margin
@@ -1652,6 +1714,8 @@ func _choose_bank(index: int) -> void:
 
 
 func _select_bank(index: int, sync := false, audition := false) -> void:
+	if composer.visible:
+		composer.stop_preview()
 	_stop_preview()
 	# The latest action wins even when the same bank is still loading.
 	preview_requested = audition
@@ -1731,15 +1795,24 @@ func _apply_bank(index: int, loaded: Array[AudioStream]) -> void:
 	key_feedback.fill(0)
 	pad_scales.fill(1.0)
 	samples = loaded
-	if index != bank and practice.guiding():
-		practice.stop()
 	bank = index
+	take.log_event("bank", Instruments.BANKS[bank].id)
 	var spec: Dictionary = Instruments.BANKS[bank]
 	rack.select_bank(spec.id)
 	fx_page.refresh()
 	_sync_playable_pads()
 	title_icon.texture = instrument_selector.icons[bank]
 	_fit_title()
+	if panel_open and pages.current_tab != 3:
+		if notice_motion:
+			notice_motion.kill()
+		bank_notice.text = tr(spec.name)
+		bank_notice.modulate.a = 1
+		bank_notice.show()
+		notice_motion = create_tween()
+		notice_motion.tween_interval(0.7)
+		notice_motion.tween_property(bank_notice, "modulate:a", 0.0, 0.18)
+		notice_motion.tween_callback(bank_notice.hide)
 	name_glow.set_shader_parameter("accent", spec.color)
 	instrument_picker.select(bank)
 	instrument_description.text = spec.description
@@ -1751,11 +1824,16 @@ func _apply_bank(index: int, loaded: Array[AudioStream]) -> void:
 		voices[slot].stream = samples[slot >> 1] if slot < samples.size() * 2 else null
 
 func _manual_pitch() -> int:
+	if composer.visible:
+		return composer.pitch()
 	if practice.automatic:
 		return _score_pitch(practice.current_section())
 	return practice.played_pitch if practice.guiding() else transpose
 
 func _set_pitch(value: int, button_step := 0) -> void:
+	if composer.visible:
+		composer.shift_button(button_step)
+		return
 	var old := _manual_pitch()
 	value = clampi(value, -24, 24)
 	if ready_to_save:
@@ -1763,6 +1841,7 @@ func _set_pitch(value: int, button_step := 0) -> void:
 	if practice.automatic:
 		var section := practice.current_section()
 		live_pitch = value - (0 if section.get("concert", false) else transpose) - int(section.get("transpose", 0))
+		score_track.set_live_pitch(live_pitch)
 		_refresh_pitch_label()
 		return
 	if practice.guiding():
@@ -1772,14 +1851,15 @@ func _set_pitch(value: int, button_step := 0) -> void:
 		_update_practice()
 		return
 	transpose = clampi(value, -24, 24)
-	if ready_to_save:
+	if old != transpose:
+		take.log_event("pitch", transpose)
+	if ready_to_save and not take.replaying:
 		save_timer.start()
 	_refresh_pitch_label()
 	queue_redraw()
 
 func _score_pitch(section: Dictionary) -> int:
-	var origin := 0 if section.get("concert", false) else transpose
-	return clampi(origin + live_pitch + int(section.get("transpose", 0)), -24, 24)
+	return Pitch.shift(section, transpose, live_pitch)
 
 
 func _refresh_pitch_label() -> void:
@@ -1793,13 +1873,15 @@ func _refresh_pitch_label() -> void:
 	_sync_shadow(pitch_label)
 
 func _pitch_name(value: int) -> String:
-	return "%s%+d" % [NOTES[posmod(value, 12)], floori(value / 12.0)]
+	return Pitch.name_for(value)
 
 func _layout() -> void:
 	safe_margin = size.x * prefs.values.safe_margin / 100.0
 	var factor := minf((size.x - safe_margin * 2) / 960.0, size.y / 540.0)
 	panel_scale = minf(size.y / SETTINGS_HEIGHT, size.x * 0.44 / (SETTINGS_WIDTH + SETTINGS_INSET))
 	settings_anchor.scale = Vector2.ONE * panel_scale
+	# Fit beside the gear even with the largest landscape safety inset.
+	metronome.fit(246.0 * factor / panel_scale)
 	drawer.scale = Vector2.ONE * panel_scale
 	if not drawer_sized or drawer.visible or panel_open:
 		drawer.size = Vector2(SETTINGS_WIDTH + SETTINGS_INSET + 68, size.y / panel_scale)
@@ -1812,6 +1894,8 @@ func _layout() -> void:
 	pedal.queue_redraw()
 	mode_layer.scale = toolbar.scale
 	mode_layer.position = (size - toolbar.size * factor) / 2
+	replay_stop.scale = toolbar.scale
+	replay_stop.position = mode_layer.position + record_button.position * factor
 	var layout := prefs.values
 	var r := float(layout.diameter) / 2
 	var dx := maxf(layout.horizontal, 2*r + 2)
@@ -1823,13 +1907,18 @@ func _layout() -> void:
 	var half_width := (size.x * 0.5 - safe_margin) / factor
 	dx = minf(dx, (half_width - r - 6) / 3)
 	var bottom := 270 + size.y * 0.5 / factor - 6
-	dy = minf(dy, (bottom - 200 - 2*r - badge_space) / 2)
+	# Reserve the strip only while composing. Never rewrite the user's layout.
+	var pad_top := 304.0 if composer.visible else 200.0
+	if composer.visible:
+		r = minf(r, (bottom - pad_top - 3.0 * badge_space - 4.0) / 6.0)
+		dy = maxf(layout.vertical, 2*r + badge_space + 2)
+	dy = minf(dy, (bottom - pad_top - 2*r - badge_space) / 2)
 	var margin := 3*dx + r + 6 + 480 - half_width
 	var middle := Vector2(clampf(480 + layout.x, margin, 960 - margin),
-		clampf(405 + layout.y, 200 + dy + r, bottom - dy - r - badge_space))
+		clampf(405 + layout.y, pad_top + dy + r, bottom - dy - r - badge_space))
 	radius = r * factor
 	if _piano_active():
-		piano.layout(self, factor, half_width, bottom)
+		piano.layout(self, factor, half_width, bottom, 304.0 if composer.visible else 204.0)
 	else:
 		for pad in active_pads:
 			var column: int = pad % 7
@@ -1883,6 +1972,68 @@ func _draw_staff(layout: String) -> void:
 		if layout == "juju":
 			draw_string(FONT, point + Vector2(width * 0.14, width * 0.44), "I" if row == 1 else "II", HORIZONTAL_ALIGNMENT_LEFT, -1, _font_px(width * 0.42))
 
+
+func _record_action() -> void:
+	if take.recording:
+		take.finish()
+		return
+	if panel_open:
+		_toggle_settings()
+	_release_inputs()
+	collection.present(false)
+
+func start_take() -> void:
+	if not practice.steps.is_empty() or take.recording or take.replaying:
+		return
+	if not take.pending_title.is_empty():
+		_record_action()
+		return
+	_stop_preview()
+	take.begin()
+	practice_button.disabled = true
+	record_button.add_theme_stylebox_override("normal", Styles.box(Styles.RECORDING,21,Color("#ffe4cb")))
+	record_button.add_theme_font_size_override("font_size",14)
+	_take_clock(0)
+
+func play_take(rows: Array) -> bool:
+	if not take.replay(rows):
+		return false
+	practice.click.stop_free()
+	metronome.close()
+	replay_stop.add_theme_font_size_override("font_size",14)
+	replay_cover.show()
+	record_button.hide()
+	_layout()
+	_take_clock(0)
+	return true
+
+func _take_clock(seconds: int) -> void:
+	var clock := "%02d:%02d" % [seconds / 60, seconds % 60]
+	if take.recording:
+		record_button.text = tr("停止录制") + " " + clock
+	elif take.replaying:
+		replay_stop.text = tr("停止回放") + " " + clock
+
+func _take_finished(title: String, success: bool) -> void:
+	var playing := replay_cover.visible
+	replay_cover.hide()
+	record_button.visible = practice.steps.is_empty()
+	practice_button.disabled = false
+	record_button.add_theme_stylebox_override("normal",practice_button.get_theme_stylebox("normal"))
+	record_button.add_theme_font_size_override("font_size",14 if TranslationServer.get_locale() == "en" else 17)
+	record_button.text = "演奏录制" if take.pending_title.is_empty() else "录制待保存"
+	if playing or quitting:
+		return
+	_release_inputs()
+	if not take.pending_title.is_empty():
+		collection.present(false)
+	else:
+		collection.present(false, title, "录制已保存" if success else "未录到按键")
+
+func discard_take() -> void:
+	take.discard_pending()
+	record_button.text = "演奏录制"
+	collection.present(false)
 
 func _toggle_practice() -> void:
 	_release_inputs()
@@ -1968,6 +2119,8 @@ func _position_track() -> void:
 func _update_practice() -> void:
 	if not practice.automatic:
 		live_pitch = 0
+	score_track.set_live_pitch(live_pitch)
+	metronome.refresh()
 	_refresh_pitch_label()
 	var bpm: float = practice.current_section().get("bpm", practice.tempo.value)
 	if not practice.steps.is_empty():
@@ -1978,9 +2131,10 @@ func _update_practice() -> void:
 		fx_page.refresh()
 	var total := practice.steps.size()
 	var index := practice.position_in_score
+	record_button.visible = total == 0 and not take.replaying
 	practice_button.text = "退出跟练" if total else "乐谱演奏"
 	practice_restart.visible = total > 0
-	practice_restart.text = "重新练习"
+	practice_restart.text = "重新练习" if TranslationServer.get_locale() != "en" else "Restart"
 	var was_visible := score_track.visible
 	score_track.refresh(bank)
 	if was_visible != score_track.visible:
@@ -1990,7 +2144,7 @@ func _update_practice() -> void:
 		practice_button.text = "停止演奏"
 		practice_restart.text = "继续演奏" if practice.paused else "暂停演奏"
 		if index == total:
-			practice_restart.text = "重新演奏"
+			practice_restart.text = "重新演奏" if TranslationServer.get_locale() != "en" else "Replay"
 			practice_status.text = tr("演奏完成\n%d / %d") % [total, total]
 		else:
 			var state := "自动演奏" if practice.started else "等待起奏"
@@ -1999,13 +2153,15 @@ func _update_practice() -> void:
 			practice_status.text = "%s\n%d / %d" % [tr(state), index + 1, total]
 	elif total and index == total:
 		practice_status.text = tr("练习完成\n%d / %d") % [total, total]
+	elif practice.incompatible:
+		practice_status.text = tr("请换回兼容乐器") + "\n%d / %d" % [mini(index + 1, total), total]
 	elif total and not practice.remaining.is_empty() and practice.played_pitch != practice.target_pitch():
 		var target := practice.target_pitch()
 		var action := practice.Fingering.next_button(practice.played_pitch, target)
 		var index_button := PITCH_STEPS.find(action)
 		var key := prefs.key_label(prefs.keys[21 + index_button])
 		var label := tr(PITCH_LABELS[index_button]) + " " + key
-		if FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 206:
+		if FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 124:
 			label = ("↺" if action == 0 else "%+d" % action) + " " + key
 		practice_status.text = tr("调至 %s\n%s") % [_pitch_name(target), label]
 	elif total and practice.remaining.is_empty():
@@ -2024,11 +2180,18 @@ func _update_practice() -> void:
 					if prefs.key_label(base) in keys:
 						prompt = tr("请触控或改键")
 						break
-		if FONT.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 206:
+		if FONT.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 124:
 			prompt = " ".join(keys)
-			if FONT.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 206:
+			if FONT.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 124:
 				prompt = tr("%d 键合奏") % keys.size()
 		practice_status.text = tr("跟练  %d / %d\n%s") % [practice.position_in_score + 1, total, prompt]
+	if practice.count_left > 0 and not practice.paused and not practice.incompatible:
+		practice_status.text = tr("预备 · %d") % practice.count_left
+	var points := 16
+	for line in practice_status.text.split("\n"):
+		while points > 10 and FONT.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x > 126:
+			points -= 1
+	practice_status.add_theme_font_size_override("font_size", points)
 	toolbar.queue_redraw()
 	queue_redraw()
 
@@ -2077,7 +2240,7 @@ func _draw() -> void:
 	var chromatic := _piano_active()
 	for pad in active_pads:
 		var point := centers[pad]
-		if pad in practice.remaining:
+		if pad in practice.remaining or (composer.visible and composer.highlighted(pad)):
 			draw_circle(point, radius + 4, Color("#ffcf60"), true, -1, true)
 			draw_arc(point, radius + 5, 0, TAU, 64, Color("#fff6d2"), 2, true)
 		var r := radius * pad_scales[pad]
@@ -2264,7 +2427,7 @@ func _play(pad: int, auto_duration := -1.0, section := {}) -> void:
 	var sample := samples[selection.x]
 	var pitch := pow(2.0, selection.y / 12.0)
 	var level: float = LEVEL + spec.get("gain_db", 0.0) + linear_to_db(section.get("volume", 100) / 100.0)
-	if delay_ms > 0 and not automatic:
+	if delay_ms > 0 and not automatic and not take.replaying:
 		var generation := input_generation
 		await get_tree().create_timer(delay_ms / 1000.0).timeout
 		if generation != input_generation:
@@ -2366,6 +2529,7 @@ func _assign(source: String, pad: int, allow_strike := true) -> void:
 	if previous >= 0:
 		held[previous] -= 1
 		if held[previous] == 0:
+			take.log_event("up", previous)
 			_release_sustain(previous)
 			practice.release_note(previous)
 		owners.erase(source)
@@ -2374,6 +2538,7 @@ func _assign(source: String, pad: int, allow_strike := true) -> void:
 		held[pad] += 1
 		if held[pad] > 1:
 			return
+		take.log_event("down", pad)
 		pulses[pad] = 1.0
 		key_feedback[pad] = maxf(key_feedback[pad], 0.4)
 		_play(pad, -1.0, {} if practice.automatic else practice.current_section())
@@ -2399,7 +2564,7 @@ func _clear_pad_hover() -> void:
 
 func _refresh_pad_hover() -> void:
 	var pad := -1
-	if not OS.has_feature("mobile") and mouse_point.is_finite() and not practice.visible and not instrument_selector.visible and not about.visible and not backdrop.picker.visible and not backdrop.warning.visible:
+	if not OS.has_feature("mobile") and mouse_point.is_finite() and not collection.visible and not take.replaying and not practice.visible and not instrument_selector.visible and not about.visible and not backdrop.picker.visible and not backdrop.warning.visible:
 		if not _over_control(mouse_point):
 			pad = _pad_at(mouse_point)
 	if pad != hovered_pad:
@@ -2410,62 +2575,87 @@ func _refresh_pad_hover() -> void:
 func _over_control(point: Vector2) -> bool:
 	# The whole drawer blocks the pads underneath, including its margins and
 	# page background. Only the performance area to its right stays playable.
+	if metronome.contains(point):
+		return true
+	if record_button.is_visible_in_tree() and record_button.get_global_rect().has_point(point):
+		return true
+	if score_track.transport.is_visible_in_tree() and score_track.transport.get_global_rect().has_point(point):
+		return true
 	return drawer.visible and drawer.get_global_rect().has_point(point)
 
 func _pointer(source: String, point: Vector2, pressed: bool, dragging := false) -> void:
 	if not pressed:
-		active_pointers.erase(source)
-		control_pointers.erase(source)
+		pointers.release(source)
 		_assign(source, -1)
 		return
-	if dragging and (not slide_button.button_pressed or not active_pointers.has(source)):
+	if dragging and (not slide_button.button_pressed or not pointers.can_slide(source)):
 		return
 	if not dragging:
 		# A touch index can be reused after the OS drops an earlier release.
-		if active_pointers.has(source):
+		if pointers.has_pointer(source):
 			_pointer(source, point, false)
-		active_pointers[source] = true
+		pointers.begin(source, _over_control(point))
 	if performance_lock.button_pressed and not dragging:
 		var on_button := performance_lock.get_global_rect().has_point(point)
 		if restore_visible and on_button:
-			control_pointers[source] = true
+			pointers.capture_control(source)
 			get_viewport().set_input_as_handled()
 			performance_lock.button_pressed = false
 			return
 		var restore_bottom := minf(size.y * 0.16, mode_layer.position.y + 86 * toolbar.scale.y)
 		if on_button or (point.x >= size.x * 0.75 and point.y < restore_bottom and _pad_at(point) == -1):
-			control_pointers[source] = true
+			pointers.capture_control(source)
 			get_viewport().set_input_as_handled()
 			_show_restore()
 			return
-	if _over_control(point):
-		if not dragging:
-			control_pointers[source] = true
-		else:
-			_assign(source, -1)
-		return
-	if not control_pointers.has(source):
-		var pad := _pad_at(point)
-		_assign(source, pad)
+	if pointers.can_slide(source):
+		_assign(source, -1 if _over_control(point) else _pad_at(point))
 
 func _input(event: InputEvent) -> void:
+	if backdrop.warning.visible:
+		if event is InputEventKey:
+			if event.is_action_pressed(&"ui_cancel") or event.is_action_pressed(&"ui_accept"):
+				backdrop.dismiss_warning()
+			get_viewport().set_input_as_handled()
+		return
+	if collection.visible or take.replaying:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			if take.replaying:
+				take.stop_replay()
+			else:
+				collection.back()
+			get_viewport().set_input_as_handled()
+		return
 	# Release the exact inputs captured at key-down, even behind menus.
 	if event is InputEventKey and not event.pressed:
 		var released: int = event.physical_keycode if event.physical_keycode else event.keycode
+		if composer.visible:
+			composer.release_input("key%d" % released)
 		for source in key_sources.get(released, []):
 			_assign(source, -1)
 		key_sources.erase(released)
 	# End existing notes before any overlay can consume the release. Leave GUI
 	# delivery intact so sliders, piano controls and the wheel can also release.
 	if event is InputEventScreenTouch and (event.canceled or not event.pressed):
+		if composer.visible:
+			composer.release_input("touch%d" % event.index)
 		_pointer("touch%d" % event.index, event.position, false)
 		if tutorial != null:
 			tutorial.route(event)
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
 		if event.device != InputEvent.DEVICE_ID_EMULATION:
+			if composer.visible:
+				composer.release_input("mouse")
 			_pointer("mouse", event.position, false)
 		return
+	if metronome.panel.visible:
+		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			metronome.close()
+			get_viewport().set_input_as_handled()
+			return
+		if (event is InputEventScreenTouch or event is InputEventMouseButton) and event.pressed and not metronome.contains(event.position):
+			metronome.close()
 	if tutorial != null and not instrument_selector.visible:
 		tutorial.route(event)
 		return
@@ -2515,7 +2705,10 @@ func _input(event: InputEvent) -> void:
 			about.dismiss()
 			get_viewport().set_input_as_handled()
 		return
-	if backdrop.picker.visible or backdrop.warning.visible:
+	if backdrop.picker.visible:
+		return
+	if composer.visible:
+		composer.route(event)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if panel_open and waiting_key >= 0:
@@ -2526,6 +2719,10 @@ func _input(event: InputEvent) -> void:
 			_toggle_settings()
 			get_viewport().set_input_as_handled()
 			return
+	if panel_open and ((event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch and event.pressed)):
+		var focused := get_viewport().gui_get_focus_owner()
+		if focused is HSlider and not focused.get_global_rect().has_point(event.position):
+			focused.release_focus()
 	if _reset_slider(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -2533,7 +2730,10 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey:
 		var code: int = event.physical_keycode if event.physical_keycode else event.keycode
-		if code and not panel_open and code in [prefs.bank_code(0), prefs.bank_code(1)]:
+		var focus := get_viewport().gui_get_focus_owner()
+		if panel_open and focus is HSlider and focus.is_visible_in_tree() and code in [KEY_LEFT, KEY_RIGHT]:
+			return
+		if code and code in [prefs.bank_code(0), prefs.bank_code(1)]:
 			if event.pressed and not event.echo:
 				_switch_live(-1 if code == prefs.bank_code(0) else 1)
 			get_viewport().set_input_as_handled()
@@ -2589,11 +2789,26 @@ func _animate_confirmation(opening: bool) -> void:
 func _quit_game() -> void:
 	if quitting:
 		return
+	if composer.visible:
+		composer.back()
+		return
 	quitting = true
+	practice.click.stop_free()
+	take.finish()
 	if exit_motion:
 		exit_motion.kill()
+	if not take.pending_title.is_empty():
+		quitting = false
+		confirmation.hide()
+		_release_inputs()
+		# A desktop window close can arrive while another editor is open.
+		move_child(collection, -1)
+		collection.present(false)
+		return
+	take.stop_replay()
 	_save()
 	set_process_input(false)
+	practice.progress.flush()
 	practice.set_process(false)
 	loading_serial += 1
 	input_generation += 1
@@ -2617,9 +2832,16 @@ func _notification(what: int) -> void:
 			_quit_game()
 		return
 	if what == NOTIFICATION_APPLICATION_PAUSED:
+		take.finish()
 		if ready_to_save and not save_timer.is_stopped():
 			_save()
 	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED]:
+		practice.click.stop_free()
+		metronome.close()
+		if composer.visible:
+			composer.stop_preview()
+		take.stop_replay()
+		score_track.cancel_seek()
 		_clear_pad_hover()
 		_preview_layout(null)
 		_release_inputs()
