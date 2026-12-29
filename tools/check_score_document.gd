@@ -86,10 +86,47 @@ func _check_marker_pages() -> void:
 	print("Bounded marker reads including the end of a large score PASS")
 
 
+func _check_tail_edits() -> void:
+	var score := Document.new()
+	for source in ["", "A", "1-2", "A (=130) S", "（＋２）1 ２", "A~", "S# 0", "@grid 3\nＡ", "A\n// tail", "A\n@volume 75", "A~\n(^-1)", "A  \r\n"]:
+		for spaces in [false, true]:
+			assert(score.load_score(source, spaces, 92))
+			var i := score.steps.size()
+			assert(score.insert(i, 7))
+			assert(score.toggle_notes(i, [9, 26]))
+			assert(score.changed_from == i)
+			assert(score.insert(i + 1, -1))
+			assert(score.insert_notes(i + 2, [0, 11]))
+			var full := TextScore.new()
+			assert(full.parse(score.text, spaces, Document.MAX_STEPS, true) == score.steps)
+			assert(score.sections == full.sections and score._parser.spans == full.spans)
+			assert(score._parser.holds == full.holds and score._parser.markers == full.markers)
+			assert(score._parser.tail_section() == full.tail_section())
+			# A general edit must still find the exact offsets written above.
+			assert(score.extend(i, 1) and score.section_at(i).hold == 1)
+			assert(score.erase(i + 2))
+			assert(score.steps[i] == [7, 9, 26] and score.steps[i + 1].is_empty())
+	var long := "A".repeat(Document.MAX_STEPS - 1)
+	assert(score.load_score(long, false, 96))
+	assert(score.insert(score.steps.size(), 7))
+	assert(score.toggle(score.steps.size() - 1, 9))
+	var version := score.revision
+	assert(not score.insert(score.steps.size(), 11))
+	assert(score.revision == version and score.text == long + " [AD]")
+	var limit := " ".repeat(Document.MAX_SCORE_CHARS - 1) + "A"
+	assert(score.load_score(limit, false, 96))
+	assert(not score.toggle(0, 9) and score.text == limit)
+	assert(not score.insert(1, 11) and score.steps == [[7]])
+	assert(score.load_score("A", false, 96))
+	assert(not score.insert_notes(1, [7, 7]) and score.text == "A")
+	print("Tail edits match full parse, preserve offsets and respect score limits PASS")
+
+
 func _initialize() -> void:
 	_check_contextual_edits()
 	_check_slash_comments()
 	_check_marker_pages()
+	_check_tail_edits()
 	var score := Document.new()
 	var player := TextScore.new()
 	assert(score.load_score("", false, 80))

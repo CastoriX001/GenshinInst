@@ -91,9 +91,10 @@ func set_instrument(bank: int, chromatic: bool, tuning: int, live_pitch: int) ->
 func refresh(document, cursor: int, selected: bool, playback_index := -1) -> void:
 	var changed: bool = document != _score or document.revision != _revision
 	if changed:
+		var consecutive: bool = document == _score and document.revision == _revision + 1
 		_score = document
 		_revision = document.revision
-		_measure()
+		_measure(document.changed_from if consecutive else 0)
 	# Repeated Home/End must reveal the caret even after a manual scroll.
 	_cursor = clampi(cursor, 0, document.steps.size())
 	_selected = selected and _cursor < document.steps.size()
@@ -104,13 +105,13 @@ func refresh(document, cursor: int, selected: bool, playback_index := -1) -> voi
 
 # A prefix index lets playback and dragging draw just the visible steps.
 # Very long holds keep an explicit multiplier instead of pushing the onset offscreen.
-func _measure() -> void:
+func _measure(first := 0) -> void:
 	var count: int = _score.steps.size()
 	_edges.resize(count + 2)
 	_beats.resize(count + 1)
 	_edges[0] = EDGE
 	_beats[0] = 0
-	for i in count:
+	for i in range(first, count):
 		var section: Dictionary = _score.sections[i]
 		var length := 1 + int(section.get("hold", 0))
 		_edges[i + 1] = _edges[i] + SLOT * mini(length, 4)

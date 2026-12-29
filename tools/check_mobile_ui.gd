@@ -197,6 +197,62 @@ func _check_bindings(player) -> void:
 	print("Direct semitones, legacy conflicts, Shift and independent voices PASS")
 
 
+func _check_live_input(player) -> void:
+	var original_slide: bool = player.slide_button.button_pressed
+	player.slide_button.button_pressed = true
+	_touch(player, 1, player.centers[7], true)
+	_touch(player, 2, player.centers[8], true)
+	var slot: int = player.sustained_slots[8]
+	# Simulate a long press after the key animation has gone idle.
+	player.set_process(false)
+	player._pointer("touch1", player.centers[8], true, true)
+	assert(player.is_processing() and player.held[7] == 0 and player.held[8] == 2)
+	assert(player.sustained_slots[8] == slot and "1 / 21" in player.count_label.text)
+	_touch(player, 1, player.centers[8], false)
+	assert(player.sustained_slots[8] == slot)
+	_touch(player, 2, player.centers[8], false)
+	player.slide_button.button_pressed = original_slide
+
+	# A pending attack must not replace a later, already audible attack.
+	player.delay_ms = 60
+	player._assign("old", 7)
+	player._assign("old", -1)
+	player._assign("independent", 9)
+	player.delay_ms = 0
+	player._assign("new", 7)
+	slot = player.sustained_slots[7]
+	await create_timer(0.12).timeout
+	assert(player.sustained_slots[7] == slot and player.sustained_slots.has(9))
+	player._release_inputs()
+	player._stop_voices()
+	print("Merged finger slides and out-of-order manual attacks PASS")
+
+
+func _check_bank_requests(player) -> void:
+	const Banks = preload("res://src/performance/instruments.gd")
+	var drum := Banks.saved_index("arataki")
+	var other := Banks.saved_index("harmony")
+	for index in [drum, other, drum, other, drum]:
+		player._select_bank(index)
+	for frame in 300:
+		if player.pending_banks.is_empty():
+			break
+		await process_frame
+	assert(player.pending_banks.is_empty() and player.bank == drum)
+	assert(player.samples[7] == player.samples[13] and player.samples[8] == player.samples[12])
+	player._select_bank(other)
+	player._select_bank(0, true)
+	for frame in 300:
+		if player.pending_banks.is_empty():
+			break
+		await process_frame
+	assert(player.pending_banks.is_empty() and player.bank == 0 and player.loading_index == -1)
+	for index in [drum, other]:
+		for path in Banks.bank_paths(index):
+			assert(ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE)
+	print("Canceled bank requests, duplicate drum samples and final selection PASS")
+
+
 func _run() -> void:
 	var player = load("res://lyre.tscn").instantiate()
 	# Timing assertions start on the first note. Only reset the in-memory fixture.
@@ -580,6 +636,8 @@ func _run() -> void:
 	assert(player._keyboard_notes(KEY_5, false).is_empty())
 	player._stop_voices()
 	print("12 pads per row, Shift and multi-touch PASS")
+	await _check_live_input(player)
+	await _check_bank_requests(player)
 	player.fx_page.scenes.item_selected.emit(player.rack.SCENES.keys().find("星海微光"))
 	var light_slot: int = player._strike(0, player.samples[0], 1.0, -18.0)
 	assert(player.shimmer_sends[light_slot].playing)

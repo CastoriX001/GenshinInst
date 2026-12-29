@@ -311,6 +311,64 @@ func _run() -> void:
 	assert(not score.is_processing() and score.count_left == 0)
 	score.stop()
 	print("Count-in, metronome, pause, speed, seek and manual waiting PASS")
+	ticks.clear()
+	played.clear()
+	score.metronome_enabled = true
+	score.editor.text = "(=300)(/2)ASDFG"
+	score._start(true)
+	# At 2x each beat lasts 100 ms. The last frame spans two count-in
+	# boundaries and only its final 18 ms belong to actual playback.
+	for delta in [0.0, 0.099, 0.099, 0.100, 0.120]:
+		score._process(delta)
+	assert(ticks == [4,3,2,0] and played.size() == 1 and score.position_in_score == 0)
+	assert(is_equal_approx(score.time_left, 0.032))
+	score.stop()
+	score.count_in.button_pressed = false
+	score.set_speed(1)
+	ticks.clear()
+	score.editor.text = "(=60)0 (=120)A S"
+	score._start(false)
+	score._process(0)
+	score._process(1.25)
+	assert(score.position_in_score == 1 and is_equal_approx(score.beats_until_tick, 0.5))
+	score._process(0.25)
+	assert(ticks == [0,0,0] and score.position_in_score == 1)
+	score.stop()
+	score.metronome_enabled = false
+	score.set_speed(2)
+	score.editor.text = "(=300)(/16)" + "0".repeat(9999) + "A"
+	score._start(false)
+	var updates := []
+	var observe := func(): updates.append(score.position_in_score)
+	score.changed.connect(observe)
+	score._process(0.126)
+	score.changed.disconnect(observe)
+	assert(score.steps.size() == 10000 and updates == [20])
+	score.stop()
+	print("Count-in overshoot, manual tempo boundary and batched rest progress PASS")
+	# Dense imported timestamps can leave many notes pending for the entire
+	# latency interval. A pause must freeze all of their deadlines.
+	score.editor.text = "A".repeat(1800)
+	score.imported_text = score.editor.text
+	score.imported_times = range(1800)
+	score.set_speed(1)
+	score.audio_delay = 0.8
+	score._start(true)
+	played.clear()
+	var start := Time.get_ticks_usec()
+	score._process(0)
+	for i in 790:
+		score._process(0.001)
+	assert(played.is_empty() and score.pending_audio.size() > 780)
+	score.toggle_pause()
+	score._process(1)
+	assert(played.is_empty())
+	score.toggle_pause()
+	for i in 1812:
+		score._process(0.001)
+	assert(played.size() == 1800 and score.pending_audio.is_empty())
+	print("Dense timestamp queue and pause PASS, time (us) ", Time.get_ticks_usec() - start)
+	score.stop()
 	score.queue_free()
 	await process_frame
 	print("Score tags PASS")

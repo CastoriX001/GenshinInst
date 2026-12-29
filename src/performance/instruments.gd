@@ -7,6 +7,8 @@ const CHORDS := ["C", "Dm", "Em", "F", "G", "Am", "G7"]
 const CHORD_DEGREES := [[0, 2, 4], [1, 3, 5], [2, 4, 6], [3, 5, 7], [4, 6, 8], [5, 7, 9], [4, 6, 8, 10]]
 
 # Keep the same keyboard slots for each row as the three-octave layout.
+const FULL_PADS := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+const DEGREES := [0, 2, 4, 5, 7, 9, 11]
 const HORN_PADS := [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 const JUJU_PADS := [7, 8, 12, 13, 14, 15, 19, 20]
 const ARATAKI_PADS := [7, 8, 12, 13]
@@ -58,7 +60,7 @@ static func saved_index(value: Variant) -> int:
 
 
 static func active_pads(index: int) -> Array:
-	return BANKS[index].get("pads", range(21))
+	return BANKS[index].get("pads", FULL_PADS)
 
 
 static func hit_label(index: int, pad_index: int) -> String:
@@ -67,7 +69,6 @@ static func hit_label(index: int, pad_index: int) -> String:
 
 static func sample_path(index: int, pad_index: int) -> String:
 	var spec: Dictionary = BANKS[index]
-	var pads := active_pads(index)
 	var sample_id: int = [0, 1, 1, 0][pad_index] if spec.id == "arataki" else pad_index
 	return STARRY % [spec.id, sample_id]
 
@@ -93,14 +94,15 @@ static func load_bank(index: int) -> Array[AudioStream]:
 	return streams
 
 
+static func _natural_midi(spec: Dictionary, pad: int) -> int:
+	return 72 - (pad / 7) * 12 + DEGREES[pad % 7] + (12 if spec.id == "ukulele" else 0)
+
+
 static func midi(spec: Dictionary, pad: int, i: int) -> int:
 	match spec.id:
 		"juju": return [72,74,76,77,60,62,64,65][i]
 		"arataki": return [60,62,62,60][i]
-	var note: int = 72 - (pad / 7)*12 + [0,2,4,5,7,9,11][pad%7]
-	if pad in spec.get("flats",[]):
-		note -= 1
-	return note + (12 if spec.id == "ukulele" else 0)
+	return _natural_midi(spec, pad) - int(spec.has("flats") and pad in spec.flats)
 
 # Each entry holds a sample pad and the remaining semitones. Physical key
 # ownership stays with the played pad, even when several notes share a sample.
@@ -117,19 +119,20 @@ static func pitch_map(index: int, shift: int) -> Array[Vector2i]:
 		notes.append(pad)
 	if shift == 0 or notes.is_empty():
 		return result
-	# Only melodic pads enter this list, so midi() does not need a hit index.
-	notes.sort_custom(func(a,b): return midi(spec,a,0) < midi(spec,b,0))
-	var low := midi(spec, notes.front(), 0)
-	var high := midi(spec, notes.back(), 0)
+	# Resolve each sample once, outside the sort and nearest-note searches.
+	var pitches := _sample_pitches(spec, notes)
+	notes.sort_custom(func(a,b): return pitches[a] < pitches[b])
+	var low := pitches[notes.front()]
+	var high := pitches[notes.back()]
 	var overflow: Array[int] = []
 	for pad in notes:
-		var target := midi(spec,pad,0) + shift
+		var target := pitches[pad] + shift
 		if target < low or target > high:
 			overflow.append(pad)
 			continue
 		var best := Vector2i(pad, shift)
 		for source in notes:
-			var delta := target - midi(spec,source,0)
+			var delta := target - pitches[source]
 			if absi(delta) < absi(best.y):
 				best = Vector2i(source,delta)
 			if delta <= 0:
@@ -144,8 +147,16 @@ static func pitch_map(index: int, shift: int) -> Array[Vector2i]:
 		var distance := floori((count - 1 - rank) * span / float(count))
 		var source := notes[notes.size() - 1 - distance if shift > 0 else distance]
 		var pad := overflow[i]
-		result[pad] = Vector2i(source, midi(spec,pad,0) + shift - midi(spec,source,0))
+		result[pad] = Vector2i(source, pitches[pad] + shift - pitches[source])
 	return result
+
+
+static func _sample_pitches(spec: Dictionary, pads: Array) -> PackedInt32Array:
+	var pitches := PackedInt32Array()
+	pitches.resize(21)
+	for pad in pads:
+		pitches[pad] = midi(spec, pad, 0)
+	return pitches
 
 # Keep the original sample and binding indices stable across layouts.
 const PAD_COUNT := 36
@@ -171,22 +182,26 @@ static func playable(index: int, piano: bool) -> Array:
 	return pads
 
 static func target_midi(spec: Dictionary, pad: int) -> int:
-	var white := natural(pad)
-	return midi(spec, white, 0) + int(white in spec.get("flats", [])) + int(pad >= 21)
+	# In chromatic mode the key is natural even if its sample is flat.
+	return _natural_midi(spec, natural(pad)) + int(pad >= 21)
 
 static func chromatic_map(index: int, shift: int) -> Array[Vector2i]:
 	var spec: Dictionary = BANKS[index]
 	var result: Array[Vector2i] = []
 	result.resize(PAD_COUNT)
 	var sources := active_pads(index).filter(func(p): return p >= 7 or spec.get("layout", "") != "chords")
+	var pitches := _sample_pitches(spec, sources)
 	for pad in playable(index, true):
 		if pad < 7 and spec.get("layout", "") == "chords":
 			result[pad] = Vector2i(pad, shift)
 			continue
 		var target := target_midi(spec, pad) + shift
-		var best := Vector2i(natural(pad), target - midi(spec, natural(pad), 0))
+		var base := natural(pad)
+		var best := Vector2i(base, target - pitches[base])
 		for source in sources:
-			var delta := target - midi(spec, source, 0)
+			if best.y == 0:
+				break
+			var delta := target - pitches[source]
 			if absi(delta) < absi(best.y):
 				best = Vector2i(source, delta)
 		result[pad] = best

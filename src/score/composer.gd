@@ -231,7 +231,10 @@ func present() -> void:
 			return
 	if original_times.is_empty() and lesson._has_take_timing() and not spaces and document.steps.size() == lesson.imported_times.size():
 		original_times = lesson.imported_times
-	original_sections = document.sections
+	# The document extends its section array in place when typing at the end.
+	# Its individual sections are immutable, so only copy the timed index.
+	if not original_times.is_empty():
+		original_sections = document.sections.duplicate()
 	original = source
 	if not built:
 		_build()

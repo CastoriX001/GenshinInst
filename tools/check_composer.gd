@@ -184,6 +184,7 @@ func run() -> void:
 	stage.finish()
 	assert(lesson._has_take_timing() and lesson.imported_times == [0,430])
 	check_timing(path)
+	check_tail_layout()
 	check_edits()
 	check_tuning()
 	TranslationServer.set_locale("en")
@@ -292,6 +293,10 @@ func check_timing(path: String) -> void:
 	var timed := {"text":"@concert\nA S", "tempo":100, "space":false, "times":[1000,1430]}
 	lesson._install_score(timed, "Timed", path)
 	lesson._request_composer()
+	key(KEY_D)
+	assert(not stage._uses_original_time() and stage.original_sections.size() == 2)
+	stage.undo()
+	assert(stage._uses_original_time())
 	stage.preview()
 	assert(stage.lead_in and stage.elapsed == 1.0)
 	stage._process(1.0)
@@ -328,6 +333,32 @@ func check_timing(path: String) -> void:
 	assert(not lesson.space_pause.button_pressed and lesson.imported_times.is_empty())
 	lesson._undo_replacement()
 	assert(lesson.space_pause.button_pressed and lesson.imported_times == timed.times)
+
+
+func check_tail_layout() -> void:
+	var source := "@grid 4\nA~ S"
+	lesson._install_score({"text": source, "space": false})
+	lesson._request_composer()
+	var strip = stage.strip
+	var edges: PackedFloat32Array = strip._edges.duplicate()
+	assert(strip._beats == PackedFloat64Array([0, 0.5, 0.75]))
+	key_event(KEY_A, true)
+	key(KEY_D)
+	key_event(KEY_A, false)
+	assert(stage.document.text == source + " [AD]")
+	assert(strip._beats == PackedFloat64Array([0, 0.5, 0.75, 1]))
+	assert(strip._edges[-1] == edges[-1] + strip.SLOT)
+	stage.undo()
+	assert(strip._edges == edges and stage.document.text == source)
+	# Multiple revisions between refreshes invalidate the entire prefix.
+	assert(stage.document.extend(0, 1))
+	assert(stage.document.insert(2, 9))
+	stage.refresh()
+	assert(strip._beats == PackedFloat64Array([0, 0.75, 1, 1.25]))
+	assert(strip._edges[-1] == edges[-1] + 2 * strip.SLOT)
+	stage.back()
+	stage._accept()
+	print("Incremental strip positions, multi-revision fallback and chord undo PASS")
 
 
 func check_edits() -> void:

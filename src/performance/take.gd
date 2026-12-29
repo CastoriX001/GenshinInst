@@ -5,6 +5,7 @@ const Keys = preload("res://src/app/preferences.gd")
 const Parser = preload("res://src/score/text_score.gd")
 const MAX_EVENTS := 100000
 const MAX_TIME := 3600000
+const MAX_SCORE_STEPS := 10000
 signal finished(title: String, success: bool)
 signal clock_changed(seconds: int)
 
@@ -60,6 +61,7 @@ func finish() -> void:
 	recording = false
 	set_process(false)
 	if not notes:
+		_release_events()
 		finished.emit("", false)
 		return
 	# Finalize exactly once. Retrying must not change timestamps or append releases.
@@ -76,15 +78,21 @@ func save_elsewhere(path := "") -> bool:
 		return _save_pending(folder + "_recovered")
 	if pending_title.is_empty() or not path.to_lower().ends_with(".take") or not _write(path):
 		return false
-	pending_title = ""
+	_release_events()
 	finished.emit("", true)
 	return true
 
 func discard_pending() -> void:
 	if not pending_title.is_empty():
-		pending_title = ""
-		events.clear()
-		notes = 0
+		_release_events()
+
+func _release_events() -> void:
+	# A replay borrows its caller's array. Drop our reference without mutating
+	# it. A failed save must keep the whole take until retry or explicit discard.
+	events = []
+	notes = 0
+	cursor = 0
+	pending_title = ""
 
 func _save_pending(directory: String) -> bool:
 	if pending_title.is_empty():
@@ -99,7 +107,7 @@ func _save_pending(directory: String) -> bool:
 		title = pending_title + " (" + str(index) + ")"
 	if not _write(directory.path_join(title + ".take")):
 		return false
-	pending_title = ""
+	_release_events()
 	finished.emit(title, true)
 	return true
 
@@ -161,6 +169,7 @@ func read(title: String) -> Array:
 	var last := 0
 	var bank := 0
 	var piano := false
+	var playable: Array = []
 	var has_notes := false
 	for i in rows.size():
 		var row = rows[i]
@@ -175,17 +184,22 @@ func read(title: String) -> Array:
 				bank = Banks.saved_index(row[2])
 				if not row[2] is String or Banks.BANKS[bank].id != row[2]:
 					return []
+				playable.clear()
 			"piano", "pedal":
 				if not row[2] is bool:
 					return []
 				if row[1] == "piano":
 					piano = row[2]
+					playable.clear()
 			"down", "up":
 				if not _integer(row[2], 0, Banks.PAD_COUNT - 1):
 					return []
 				row[2] = int(row[2])
 				if row[1] == "down":
-					if row[2] not in Banks.playable(bank, piano):
+					# Rebuild once per instrument or keyboard change, not per attack.
+					if playable.is_empty():
+						playable = Banks.playable(bank, piano)
+					if row[2] not in playable:
 						return []
 					has_notes = true
 			"pitch":
@@ -213,7 +227,6 @@ func replay(rows: Array) -> bool:
 				if loaded[index].is_empty():
 					loaded.clear()
 					return false
-	player.loading_serial += 1
 	player.loading_index = -1
 	player._stop_preview()
 	player._save()
@@ -264,6 +277,7 @@ func stop_replay(natural := false) -> void:
 	player._listen(-1)
 	loaded.clear()
 	replaying = false
+	_release_events()
 	finished.emit("", true)
 
 func advance(ms: int) -> void:
@@ -294,6 +308,7 @@ static func to_score(rows: Array) -> Dictionary:
 	var last_pitch := 0
 	var split := true
 	var first := -1
+	var group_start := 0
 	for row in rows:
 		match row[1]:
 			"pitch":
@@ -307,12 +322,17 @@ static func to_score(rows: Array) -> Dictionary:
 				if first < 0:
 					first = row[0]
 				var at: int = row[0] - first
-				if split or at - times.back() > 35 or key in groups.back().keys_list:
+				# Same-millisecond attacks need strictly increasing score times.
+				# Measure the chord window against the unadjusted recording.
+				if split or at - group_start > 35 or key in groups.back().keys_list:
+					if groups.size() >= MAX_SCORE_STEPS:
+						return {}
+					group_start = at
 					times.append(maxi(at, int(times.back()) + 1) if not times.is_empty() else at)
 					groups.append({"shift":pitch,"keys_list":PackedStringArray()})
 				groups.back().keys_list.append(key)
 				split = false
-	if groups.is_empty() or groups.size() > 10000:
+	if groups.is_empty():
 		return {}
 	var parts := PackedStringArray()
 	for i in groups.size():
@@ -325,6 +345,6 @@ static func to_score(rows: Array) -> Dictionary:
 		token += "[" + letters + "]" if group.keys_list.size() > 1 else letters
 		parts.append(("\n" if i and i % 12 == 0 else "") + token)
 	var text := "@concert\n" + " ".join(parts)
-	if text.length() > 50000 or Parser.new().parse(text, false, 10000).size() != times.size():
+	if text.length() > 50000 or Parser.new().parse(text, false, MAX_SCORE_STEPS).size() != times.size():
 		return {}
 	return {"text":text, "times":times, "space":false, "tempo":90}

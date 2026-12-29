@@ -51,6 +51,7 @@ func _check_recovery(p, folder: String, rows: Array) -> void:
 	var before := FileAccess.get_file_as_bytes(collision)
 	ui._retry_take()
 	assert(t.pending_title.is_empty() and not t.retry_save() and ui.records_row.visible)
+	assert(t.events.is_empty() and t.notes == 0)
 	assert(ui.selected != pending and t.read(ui.selected) == original)
 	assert(FileAccess.get_file_as_bytes(collision) == before)
 	assert(p.record_button.text == "演奏录制")
@@ -60,10 +61,12 @@ func _check_recovery(p, folder: String, rows: Array) -> void:
 	assert(FileAccess.get_file_as_bytes(collision) == before)
 	ui._file_selected(folder.path_join("external"))
 	assert(t.pending_title.is_empty() and ui.note.text.contains("external.take"))
+	assert(t.events.is_empty())
 	t.folder = folder
 	assert(t.read("external") == original)
 	original = _failed_take(p, blocker)
 	assert(t.save_elsewhere() and t.pending_title.is_empty())
+	assert(t.events.is_empty())
 	assert(ui.selected in t.titles() and t.read(ui.selected) == original)
 	assert(DirAccess.remove_absolute(t.path_for(ui.selected)) == OK)
 	assert(DirAccess.remove_absolute(blocker + "_recovered") == OK)
@@ -85,6 +88,39 @@ func _check_recovery(p, folder: String, rows: Array) -> void:
 	assert(p.record_button.text == "演奏录制")
 	t.folder = folder
 	print("Pending recording survives close and exit until explicit discard PASS")
+
+func _check_recording_edges(t: Take) -> void:
+	# The second attack is shifted to t=1 in the score. Its chord window must
+	# still end at the recorded t=35, even when an earlier key is released.
+	var rows := [[10, "down", 7], [10, "up", 7], [10, "down", 7],
+		[45, "down", 8], [46, "down", 9]]
+	var score := Take.to_score(rows)
+	assert(score.times == [0, 1, 36])
+	assert(Parser.new().parse(score.text, false) == [[7], [7, 8], [9]])
+	var long_take := []
+	for i in Take.MAX_SCORE_STEPS:
+		long_take.append([i * 70, "down", 7])
+		long_take.append([i * 70 + 1, "up", 7])
+	assert(Take.to_score(long_take).times.size() == Take.MAX_SCORE_STEPS)
+	long_take.append([Take.MAX_SCORE_STEPS * 70, "down", 7])
+	assert(Take.to_score(long_take).is_empty())
+	print("Recorded attack time, 35 ms chord boundary and score size limit PASS")
+
+	# A valid note in one bank or keyboard mode may be invalid in the next.
+	var path := t.path_for("switch")
+	for change in [[3, "bank", "juju"], [3, "piano", false]]:
+		var tape := [[0, "bank", "lyre"], [0, "piano", true], [0, "pitch", 0], [0, "pedal", false],
+			[1, "down", 21], [2, "up", 21], change, [4, "down", 21], [5, "up", 21], [6, "end", 0]]
+		for valid in [false, true]:
+			if valid:
+				tape[7][2] = 7
+				tape[8][2] = 7
+			var file := FileAccess.open(path, FileAccess.WRITE)
+			file.store_string(JSON.stringify({"version":1, "events":tape}))
+			file.close()
+			assert(t.read("switch") == (tape if valid else []))
+	assert(DirAccess.remove_absolute(path) == OK)
+	print("Recorded key validation after bank and piano changes PASS")
 
 func _run() -> void:
 	var p = load("res://lyre.tscn").instantiate()
@@ -122,6 +158,7 @@ func _run() -> void:
 	await create_timer(0.09).timeout
 	_click(p.record_button)
 	assert(not t.recording and ui.visible and ui.selected != "")
+	assert(t.events.is_empty() and t.notes == 0)
 	var title: String = ui.selected
 	var rows := t.read(title) as Array
 	assert(rows.size() >= 14)
@@ -149,16 +186,32 @@ func _run() -> void:
 	assert(p.bank == 1 and p.transpose == -2 and p.held[9] and not p.pedal.button_pressed)
 	t.advance(100000)
 	assert(not t.replaying and not p.replay_cover.visible and p.owners.is_empty())
+	assert(t.events.is_empty() and t.cursor == 0 and not rows.is_empty())
 	assert(p.bank == 1 and p.transpose == 4 and p.pedal_latched and not p.piano_button.button_pressed)
 	assert(p.play_take(rows))
 	t.advance(pedal_time)
 	p._notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
 	assert(not t.replaying and p.bank == 1 and p.transpose == 4)
+	assert(t.events.is_empty() and not rows.is_empty())
 	assert(p.play_take(rows))
 	t.advance(pedal_time)
 	_click(p.replay_stop)
 	assert(not t.replaying and p.bank == 1 and p.transpose == 4)
 	print("Playback, stop, interruption and state restoration PASS")
+	# Replaying while another bank loads must cancel that selection. A cached
+	# bank may already have become active before replay starts.
+	p._select_bank(3)
+	var bank_before_replay: int = p.bank
+	assert(p.play_take(rows) and p.loading_index == -1)
+	t.advance(100000)
+	for frame in 300:
+		if not p.pending_banks.has(3):
+			break
+		await process_frame
+	assert(not p.pending_banks.has(3))
+	assert(not t.replaying and p.bank == bank_before_replay and p.transpose == 4)
+	p._select_bank(1, true)
+	print("Replay supersedes pending instrument selection PASS")
 	p.piano_button.button_pressed = true
 	ui.present(false,title)
 	ui._convert()
@@ -223,7 +276,8 @@ func _run() -> void:
 	print("Key profile save, import, export, backup, validation PASS")
 	t.begin()
 	t.finish()
-	assert(t.titles().size() == 1)
+	assert(t.titles().size() == 1 and t.events.is_empty())
+	_check_recording_edges(t)
 	_check_recovery(p, folder, rows)
 	p._stop_voices()
 	await create_timer(0.2).timeout

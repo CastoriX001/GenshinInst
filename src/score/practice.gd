@@ -65,6 +65,7 @@ var space_pause := CheckBox.new()
 var tempo := SpinBox.new()
 var audio_delay := 0.0
 var scheduled_delay := 0.0
+var audio_clock := 0.0
 var required_pads := {}
 var incompatible := false
 var pending_audio: Array[Dictionary] = []
@@ -1021,28 +1022,42 @@ func _play_click(left: int) -> void:
 func _rhythm(delta: float) -> float:
 	var period := 60.0 / (float(current_section().get("bpm", base_bpm)) * speed)
 	if count_left > 0:
-		if beats_until_tick == 0.0:
-			beat.emit(count_left)
+		var first := beats_until_tick == 0.0
+		if first:
 			beats_until_tick = 1.0
 		beats_until_tick -= delta / period
 		if beats_until_tick > 0.000001:
+			if first:
+				beat.emit(count_left)
 			return 0.0
-		beats_until_tick = minf(0.0, beats_until_tick)
-		var elapsed := 1 + floori(-beats_until_tick)
-		count_left = maxi(0, count_left - elapsed)
-		if count_left > 0:
-			beats_until_tick += elapsed
+		# A frame may cross several count-in beats. Only the time after
+		# the final beat belongs to the score. Never replay missed clicks.
+		var overdue := maxf(0.0, -beats_until_tick)
+		var elapsed := 1 + floori(overdue + 0.000001)
+		if elapsed < count_left:
+			count_left -= elapsed
+			beats_until_tick = elapsed - overdue
 			beat.emit(count_left)
 			changed.emit()
 			return 0.0
-		delta = -beats_until_tick * period
+		delta = maxf(0.0, overdue - (count_left - 1)) * period
+		count_left = 0
 		beats_until_tick = 0.0
 		set_process(automatic or remaining.is_empty() or metronome_enabled)
 		changed.emit()
 	beats_until_tick -= delta / period
-	if not automatic:
-		_emit_due_beat()
 	return delta
+
+
+func _advance_timed_step() -> void:
+	# Only the overshoot belongs to the new tempo. Preserve it before
+	# _advance adds the next rest's duration during manual practice.
+	var overshoot := time_left
+	var previous_bpm: float = current_section().get("bpm", base_bpm)
+	_advance()
+	if position_in_score < steps.size():
+		var next_bpm: float = current_section().get("bpm", base_bpm)
+		beats_until_tick += overshoot * (next_bpm - previous_bpm) * speed / 60.0
 
 
 func _emit_due_beat() -> void:
@@ -1069,62 +1084,66 @@ func _process(delta: float) -> void:
 		return
 	if automatic or count_left > 0 or metronome_enabled:
 		delta = _rhythm(delta)
-	if count_left > 0 or (not automatic and not remaining.is_empty()):
+	if count_left > 0:
 		return
-	# The score clock freezes both the cursor and queued audio during pause.
-	# Slew the entire queue together. Cutting latency never compresses
-	# more than half a frame of additional audio into this frame.
-	var previous_delay := scheduled_delay
-	scheduled_delay = audio_delay if pending_audio.is_empty() else move_toward(scheduled_delay, audio_delay, delta * 0.5)
-	for item in pending_audio:
-		item.wait -= delta + previous_delay - scheduled_delay
+	if not automatic:
+		# Multiple rests can end in one frame. Only the final cursor needs
+		# to be drawn or saved, and the first playable note must still wait.
+		var skipped := 0
+		if remaining.is_empty():
+			time_left -= delta
+			while time_left <= 0.0 and position_in_score < steps.size() and skipped < MAX_AUTOMATIC_STEPS_PER_FRAME:
+				_advance_timed_step()
+				skipped += 1
+				if not remaining.is_empty():
+					break
+		if metronome_enabled and position_in_score < steps.size():
+			_emit_due_beat()
+		if skipped > 0:
+			changed.emit()
+		return
+	# One clock for the queue, instead of decrementing every note each frame.
+	# A delay change moves the clock at most half a frame either way.
+	if pending_audio.is_empty():
+		audio_clock = 0.0
+		scheduled_delay = audio_delay
+	else:
+		var previous_delay := scheduled_delay
+		scheduled_delay = move_toward(scheduled_delay, audio_delay, delta * 0.5)
+		audio_clock += delta + previous_delay - scheduled_delay
 	time_left -= delta
 	# Carry frame overshoot into the next interval to avoid accumulating drift.
 	var advanced := 0
 	while time_left <= 0.0 and position_in_score < steps.size():
-		if not automatic:
-			if advanced >= MAX_AUTOMATIC_STEPS_PER_FRAME:
-				return
-			advanced += 1
-			_advance()
-			changed.emit()
-			if not remaining.is_empty():
-				return
-			continue
 		if started:
 			if advanced >= MAX_AUTOMATIC_STEPS_PER_FRAME:
 				break
 			if not looping and position_in_score == steps.size() - 1 and not pending_audio.is_empty():
 				break
-			var previous_bpm: float = current_section().get("bpm", base_bpm)
-			_advance()
+			_advance_timed_step()
 			if position_in_score == steps.size():
 				changed.emit()
 				return
-			# Only the overshoot belongs to the new tempo. Correct the
-			# fraction charged at the old tempo before sounding this beat.
-			var next_bpm: float = current_section().get("bpm", base_bpm)
-			beats_until_tick += time_left * (next_bpm - previous_bpm) * speed / 60.0
 		var pitch := target_pitch()
 		if played_pitch != pitch:
 			pitch_changed.emit(played_pitch, pitch)
 			played_pitch = pitch
 		started = true
 		advanced += 1
+		var duration := step_duration()
 		var notes: Array = steps[position_in_score]
 		if not notes.is_empty():
 			preview_step.emit(notes)
 			# Include any overshoot so dense chords retain their original spacing.
 			var section := current_section()
 			var hold := int(section.get("hold", 0))
-			pending_audio.append({"notes": notes, "section": section,
-				"duration": step_duration() * (hold + section.get("gate", 100) / 100.0) / (1 + hold), "wait": scheduled_delay + time_left})
-		time_left += step_duration()
-	if automatic:
-		_emit_due_beat()
+			pending_audio.append({"notes": notes, "section": section, "wait": audio_clock + scheduled_delay + time_left,
+				"duration": duration * (hold + section.get("gate", 100) / 100.0) / (1 + hold)})
+		time_left += duration
+	_emit_due_beat()
 	if advanced > 0:
 		changed.emit()
-	while not pending_audio.is_empty() and pending_audio[0].wait <= 0:
+	while not pending_audio.is_empty() and pending_audio[0].wait <= audio_clock + 0.000001:
 		var item: Dictionary = pending_audio.pop_front()
 		play_step.emit(item.notes, item.duration, item.section)
 

@@ -62,7 +62,6 @@ var pages := TabContainer.new()
 const ButtonMotion = preload("res://src/ui/button_motion.gd")
 const Instruments = preload("res://src/performance/instruments.gd")
 const Pitch := preload("res://src/score/sounding_pitch.gd")
-const STEPS := [0, 2, 4, 5, 7, 9, 11]
 var bank := 0
 var transpose := 0
 var samples: Array[AudioStream] = []
@@ -134,6 +133,8 @@ const ECHO_RING := preload("res://art/echo_ring.svg")
 const RING := preload("res://art/around.svg")
 const LEVEL := -7.0
 var input_generation := 0
+var press_serial := PackedInt64Array()
+var sounded_serial := PackedInt64Array()
 var owners := {} # Input source -> screen pad, ordered from high to low.
 var held := PackedInt32Array()
 var pulses := PackedFloat32Array()
@@ -159,8 +160,8 @@ var releases := {}
 var drawer_margin := 0.0
 var live_pitch := 0
 var previous_low_usage := OS.low_processor_usage_mode
-var loading_serial := 0
 var loading_index := -1
+var pending_banks := {} # Bank -> outstanding resource paths, including canceled switches.
 
 var language_picker := Choice.new()
 var settings_heading := Label.new()
@@ -183,6 +184,8 @@ func _ready() -> void:
 	add_child(backdrop)
 	backdrop.show_behind_parent = true
 	held.resize(Instruments.PAD_COUNT)
+	press_serial.resize(Instruments.PAD_COUNT)
+	sounded_serial.resize(Instruments.PAD_COUNT)
 	pulses.resize(Instruments.PAD_COUNT)
 	key_feedback.resize(Instruments.PAD_COUNT)
 	pad_scales.resize(Instruments.PAD_COUNT)
@@ -336,6 +339,13 @@ func _warm_settings_ui() -> void:
 	drawer.modulate.a = 1.0
 
 func _exit_tree() -> void:
+	loading_index = -1
+	# No more process_frame callbacks after teardown. Balance every outstanding
+	# threaded request even when exiting in the middle of a bank change.
+	for paths in pending_banks.values():
+		for path in paths:
+			ResourceLoader.load_threaded_get(path)
+	pending_banks.clear()
 	get_tree().auto_accept_quit = original_auto_quit
 	_stop_voices()
 	OS.low_processor_usage_mode = previous_low_usage
@@ -1722,61 +1732,56 @@ func _select_bank(index: int, sync := false, audition := false) -> void:
 	index = posmod(index, Instruments.BANKS.size())
 	if index == bank and not samples.is_empty():
 		# Re-selecting the current bank also cancels a pending switch.
-		loading_serial += 1
 		loading_index = -1
 		if preview_requested:
 			_preview_bank(index)
 		return
 	if sync:
+		loading_index = -1
 		_apply_bank(index, Instruments.load_bank(index))
 		return
-	if loading_index == index:
-		return
 	loading_index = index
-	loading_serial += 1
-	_load_bank_async(index, loading_serial)
+	if not pending_banks.has(index):
+		_load_bank_async(index)
 
-func _load_bank_async(index: int, serial: int) -> void:
+func _load_bank_async(index: int) -> void:
 	var paths := Instruments.bank_paths(index)
+	var pending := PackedStringArray()
+	pending_banks[index] = pending
 	for path in paths:
-		if ResourceLoader.load_threaded_request(path) != OK:
-			_fail_bank_load(index, serial)
-			return
-	while serial == loading_serial and is_inside_tree():
-		var all_loaded := true
-		for path in paths:
-			var status := ResourceLoader.load_threaded_get_status(path)
-			if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-				all_loaded = false
-			elif status in [ResourceLoader.THREAD_LOAD_FAILED, ResourceLoader.THREAD_LOAD_INVALID_RESOURCE]:
-				_fail_bank_load(index, serial)
+		# Some drum pads share a sample.
+		if not pending.has(path) and ResourceLoader.load_threaded_request(path) == OK:
+			pending.append(path)
+	# Losing the selection cancels application, not collection. A quick
+	# A -> B -> A reuses the same in-flight requests for A.
+	var streams := {}
+	while not pending.is_empty():
+		var path := pending[pending.size() - 1]
+		if ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			await get_tree().process_frame
+			if not is_inside_tree():
 				return
-		if all_loaded:
-			break
-		await get_tree().process_frame
-	if serial != loading_serial or not is_inside_tree():
+			continue
+		streams[path] = ResourceLoader.load_threaded_get(path) as AudioStream
+		pending.remove_at(pending.size() - 1)
+	pending_banks.erase(index)
+	if loading_index != index:
 		return
+	loading_index = -1
 	var pads := Instruments.active_pads(index)
 	var loaded: Array[AudioStream] = []
 	loaded.resize(21)
 	for i in pads.size():
-		var stream := ResourceLoader.load_threaded_get(paths[i]) as AudioStream
+		var stream: AudioStream = streams.get(paths[i])
 		if stream == null:
-			_fail_bank_load(index, serial)
+			instrument_picker.select(bank)
+			push_error("缺少星宇音源 " + Instruments.BANKS[index].id)
+			backdrop.show_error("乐器音源加载失败，请检查文件。")
 			return
 		loaded[pads[i]] = stream
-	loading_index = -1
 	_apply_bank(index, loaded)
 	if preview_requested:
 		_preview_bank(index)
-
-func _fail_bank_load(index: int, serial: int) -> void:
-	if serial != loading_serial:
-		return
-	loading_index = -1
-	instrument_picker.select(bank)
-	push_error("缺少星宇音源 " + Instruments.BANKS[index].id)
-	backdrop.show_error("乐器音源加载失败，请检查文件。")
 
 func _apply_bank(index: int, loaded: Array[AudioStream]) -> void:
 	if loaded.is_empty():
@@ -2427,19 +2432,24 @@ func _play(pad: int, auto_duration := -1.0, section := {}) -> void:
 	var sample := samples[selection.x]
 	var pitch := pow(2.0, selection.y / 12.0)
 	var level: float = LEVEL + spec.get("gain_db", 0.0) + linear_to_db(section.get("volume", 100) / 100.0)
-	if delay_ms > 0 and not automatic and not take.replaying:
-		var generation := input_generation
-		await get_tree().create_timer(delay_ms / 1000.0).timeout
-		if generation != input_generation:
-			return
 	if automatic:
 		# The same pad may simultaneously be held by a person.
 		var auto_pad := Instruments.PAD_COUNT + pad
 		_ensure_voices(auto_pad + 1)
 		_schedule_release(_strike(auto_pad, sample, pitch, level), auto_duration)
 		return
+	# A smaller delay on the next press can reverse the order of two
+	# attacks. Never replace a newer voice or borrow its held state.
+	press_serial[pad] += 1
+	var serial := press_serial[pad]
+	if delay_ms > 0 and not take.replaying:
+		var generation := input_generation
+		await get_tree().create_timer(delay_ms / 1000.0).timeout
+		if generation != input_generation or serial < sounded_serial[pad]:
+			return
+	sounded_serial[pad] = serial
 	sustained_slots[pad] = _strike(pad, sample, pitch, level)
-	if held[pad] == 0:
+	if held[pad] == 0 or serial != press_serial[pad]:
 		_release_sustain(pad)
 
 
@@ -2526,9 +2536,11 @@ func _assign(source: String, pad: int, allow_strike := true) -> void:
 	var previous := int(owners.get(source, -1))
 	if previous == pad:
 		return
+	var changed := false
 	if previous >= 0:
 		held[previous] -= 1
 		if held[previous] == 0:
+			changed = true
 			take.log_event("up", previous)
 			_release_sustain(previous)
 			practice.release_note(previous)
@@ -2536,16 +2548,18 @@ func _assign(source: String, pad: int, allow_strike := true) -> void:
 	if pad >= 0:
 		owners[source] = pad
 		held[pad] += 1
-		if held[pad] > 1:
-			return
-		take.log_event("down", pad)
-		pulses[pad] = 1.0
-		key_feedback[pad] = maxf(key_feedback[pad], 0.4)
-		_play(pad, -1.0, {} if practice.automatic else practice.current_section())
-		if allow_strike:
-			practice.strike(pad)
-	_update_count()
-	set_process(true)
+		if held[pad] == 1:
+			changed = true
+			take.log_event("down", pad)
+			pulses[pad] = 1.0
+			key_feedback[pad] = maxf(key_feedback[pad], 0.4)
+			_play(pad, -1.0, {} if practice.automatic else practice.current_section())
+			if allow_strike:
+				practice.strike(pad)
+	# Sliding onto an already-held pad may still release the previous one.
+	if changed:
+		_update_count()
+		set_process(true)
 
 func _update_count() -> void:
 	count_label.visible = not performance_lock.button_pressed and not owners.is_empty()
@@ -2810,7 +2824,7 @@ func _quit_game() -> void:
 	set_process_input(false)
 	practice.progress.flush()
 	practice.set_process(false)
-	loading_serial += 1
+	loading_index = -1
 	input_generation += 1
 	effects.stop()
 	_stop_preview()

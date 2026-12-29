@@ -6,7 +6,7 @@ const DARK := [1,3,6,8,10]
 var bounds := Rect2()
 
 # A chromatic row shares one baseline and spans eleven intervals.
-const COLUMNS := [0, 2, 4, 5, 7, 9, 11]
+const COLUMNS := Instruments.DEGREES
 
 func layout(player, factor: float, half_width: float, bottom: float, top := 204.0) -> void:
 	var options: Dictionary = player.prefs.values

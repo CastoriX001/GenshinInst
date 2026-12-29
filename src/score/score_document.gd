@@ -14,6 +14,8 @@ var sections: Array[Dictionary] = []
 var bpm := 80
 var grid := 1
 var revision := 0
+# Only valid relative to the immediately preceding revision.
+var changed_from := 0
 var _spaces := false
 var _parser := TextScore.new()
 
@@ -50,6 +52,7 @@ func _commit(source: String, spaces: bool, expected = null) -> bool:
 	steps = parsed
 	sections = parser.sections
 	_parser = parser
+	changed_from = 0
 	revision += 1
 	return true
 
@@ -128,9 +131,44 @@ func insert(index: int, pad: int) -> bool:
 	return insert_notes(index, [] if pad == -1 else [pad])
 
 
+# A separator isolates an appended key from the preceding token. Expanding
+# the last pitched token into a chord also leaves all earlier offsets intact.
+# Only use this path when no hold, comment, marker or whitespace follows it.
+func _write_tail(index: int, chord: Array) -> bool:
+	var append := index == steps.size()
+	var token := _token(chord)
+	var prefix := text if append else text.left(_parser.spans[index].x)
+	if append and not text.is_empty():
+		prefix += "|" if _spaces else " "
+	if index >= MAX_STEPS or prefix.length() + token.length() > MAX_SCORE_CHARS:
+		return _fail("谱面过长，请分段练习。")
+	# Validate only the new token with the same parser used by playback.
+	var reader := TextScore.new()
+	var parsed := reader.parse(token, false, 1, true)
+	if not reader.error.is_empty():
+		return _fail(reader.error)
+	if parsed != [chord]:
+		return _fail("请检查相邻音符和休止符。")
+	error = ""
+	text = prefix + token
+	var span := Vector2i(prefix.length(), text.length())
+	if append:
+		steps.append(parsed[0])
+		sections.append(_parser.tail_section())
+		_parser.spans.append(span)
+	else:
+		steps[index] = parsed[0]
+		_parser.spans[index] = span
+	changed_from = index
+	revision += 1
+	return true
+
+
 func insert_notes(index: int, chord: Array) -> bool:
 	if index < 0 or index > steps.size() or chord.any(func(pad): return pad < 0 or pad >= Instruments.PAD_COUNT):
 		return _fail("请选择有效的插入位置和琴键。")
+	if index == steps.size() and (text.is_empty() or (index > 0 and _parser.spans[-1].y == text.length())):
+		return _write_tail(index, chord)
 	var ctx := _context(index)
 	if ctx.is_empty():
 		return false
@@ -162,6 +200,8 @@ func toggle_notes(index: int, pads: Array) -> bool:
 			chord.erase(pad)
 		else:
 			chord.append(pad)
+	if index == steps.size() - 1 and not chord.is_empty() and not steps[index].is_empty() and _parser.spans[index].y == text.length():
+		return _write_tail(index, chord)
 	var expected := steps.duplicate()
 	expected[index] = chord
 	if chord.is_empty():
